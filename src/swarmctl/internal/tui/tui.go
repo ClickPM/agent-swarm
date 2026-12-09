@@ -130,6 +130,49 @@ func orderedMembers(roster *store.Roster) []store.Member {
 	return members
 }
 
+func stackedOrderedMembers(roster *store.Roster) []store.Member {
+	members := orderedMembers(roster)
+	sort.SliceStable(members, func(i, j int) bool {
+		bad := func(st string) bool { return st == "blocked" || st == "error" }
+		bi, bj := bad(members[i].Status), bad(members[j].Status)
+		return bi && !bj
+	})
+	return members
+}
+
+func (m model) rosterMembers() []store.Member {
+	if m.isStacked() {
+		return stackedOrderedMembers(m.roster)
+	}
+	return orderedMembers(m.roster)
+}
+
+func (m *model) clampCursor(n int) {
+	if n <= 0 {
+		m.cursor = 0
+		return
+	}
+	if m.cursor < 0 {
+		m.cursor = 0
+	}
+	if m.cursor >= n {
+		m.cursor = n - 1
+	}
+}
+
+func (m *model) syncCursorAfterLayout(wasInit bool, selectedID string) {
+	members := m.rosterMembers()
+	if wasInit && selectedID != "" {
+		for i, mem := range members {
+			if mem.ID == selectedID {
+				m.cursor = i
+				return
+			}
+		}
+	}
+	m.clampCursor(len(members))
+}
+
 type tickMsg time.Time
 
 type deliveryDoneMsg struct {
@@ -142,21 +185,23 @@ type deliveryDoneMsg struct {
 type focusDoneMsg struct{ err error }
 
 type model struct {
-	runDir    string
-	runID     string
-	plan      *store.Plan
-	roster    *store.Roster
-	server    *store.ServerInfo
-	posts     []store.Post
-	width     int
-	height    int
-	pane      int // 0 = roster, 1 = posts
-	cursor    int
-	postIdx   int
-	expanded  map[int64]bool
-	follow    bool
-	filter    string // member filter
-	graphView bool
+	runDir         string
+	runID          string
+	plan           *store.Plan
+	roster         *store.Roster
+	server         *store.ServerInfo
+	posts          []store.Post
+	width          int
+	height         int
+	pane           int // 0 = roster, 1 = posts
+	cursor         int
+	postIdx        int
+	expanded       map[int64]bool
+	follow         bool
+	filter         string // member filter
+	graphView      bool
+	stacked        bool
+	layoutOverride string // "", "stacked", or "split"
 
 	// modal
 	modal     string // "", "broadcast", "direct"
@@ -187,6 +232,7 @@ func (m *model) reload() {
 	if roster, err := store.LoadRoster(m.runDir); err == nil {
 		m.roster = roster
 	}
+	m.clampCursor(len(m.rosterMembers()))
 	if posts, err := store.ReadPosts(m.runDir, store.ReadFilter{}); err == nil {
 		m.posts = posts
 	}
@@ -246,8 +292,18 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case tea.WindowSizeMsg:
+		wasInit := m.width > 0
+		selectedID := ""
+		if wasInit {
+			members := m.rosterMembers()
+			if m.cursor >= 0 && m.cursor < len(members) {
+				selectedID = members[m.cursor].ID
+			}
+		}
 		m.width = msg.Width
 		m.height = msg.Height
+		m.stacked = m.isStacked()
+		m.syncCursorAfterLayout(wasInit, selectedID)
 		return m, nil
 	case tickMsg:
 		m.reload()
@@ -263,7 +319,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "tab":
 			m.pane = (m.pane + 1) % 2
 		case "j", "down":
-			members := orderedMembers(m.roster)
+			members := m.rosterMembers()
+			m.clampCursor(len(members))
 			if m.pane == 0 && m.cursor < len(members)-1 {
 				m.cursor++
 			} else if m.pane == 1 {
@@ -271,6 +328,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.postIdx++
 			}
 		case "k", "up":
+			members := m.rosterMembers()
+			m.clampCursor(len(members))
 			if m.pane == 0 && m.cursor > 0 {
 				m.cursor--
 			} else if m.pane == 1 && m.postIdx > 0 {
@@ -280,7 +339,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "enter", " ":
 			if m.pane == 0 {
 				// toggle member filter from the roster pane
-				members := orderedMembers(m.roster)
+				members := m.rosterMembers()
+				m.clampCursor(len(members))
 				if m.cursor < len(members) {
 					id := members[m.cursor].ID
 					if m.filter == id {
@@ -305,10 +365,30 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		case "g":
 			m.graphView = !m.graphView
+		case "L":
+			wasInit := m.width > 0
+			selectedID := ""
+			if wasInit {
+				members := m.rosterMembers()
+				if m.cursor >= 0 && m.cursor < len(members) {
+					selectedID = members[m.cursor].ID
+				}
+			}
+			switch m.layoutOverride {
+			case "":
+				m.layoutOverride = "stacked"
+			case "stacked":
+				m.layoutOverride = "split"
+			default:
+				m.layoutOverride = ""
+			}
+			m.stacked = m.isStacked()
+			m.syncCursorAfterLayout(wasInit, selectedID)
 		case "f":
 			m.follow = !m.follow
 		case "p":
-			members := orderedMembers(m.roster)
+			members := m.rosterMembers()
+			m.clampCursor(len(members))
 			if m.filter == "" && m.cursor < len(members) {
 				m.filter = members[m.cursor].ID
 			} else {
@@ -322,14 +402,16 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.modalText = ""
 			m.modalTo = "all"
 		case "m":
-			members := orderedMembers(m.roster)
+			members := m.rosterMembers()
+			m.clampCursor(len(members))
 			if m.cursor < len(members) {
 				m.modal = "direct"
 				m.modalText = ""
 				m.modalTo = members[m.cursor].ID
 			}
 		case "o":
-			members := orderedMembers(m.roster)
+			members := m.rosterMembers()
+			m.clampCursor(len(members))
 			if m.cursor < len(members) {
 				mem := members[m.cursor]
 				m.statusMsg = "focusing…"
@@ -411,12 +493,27 @@ func (m model) updateModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m model) isStacked() bool {
+	w, h := m.width, m.height
+	if m.layoutOverride == "stacked" {
+		return true
+	}
+	if m.layoutOverride == "split" {
+		return false
+	}
+	if m.stacked {
+		return !(w >= 96 && float64(w) >= 2.4*float64(h))
+	}
+	return w < 90 || float64(w) < 2.2*float64(h)
+}
+
 func (m model) View() string {
 	if m.width == 0 {
 		return "loading…"
 	}
 	var b strings.Builder
-	wide := m.width >= 90
+	stacked := m.isStacked()
+	wide := !stacked
 
 	// header
 	title := "Swarm Board"
@@ -436,8 +533,33 @@ func (m model) View() string {
 		}
 		srv = fmt.Sprintf("  http://%s:%d", store.SanitizeTerminalInline(host), m.server.Port)
 	}
-	header := lipgloss.NewStyle().Bold(true).Foreground(cAccent).Render("▌ "+store.SanitizeTerminalInline(title)) +
-		lipgloss.NewStyle().Foreground(cFg3).Render(store.SanitizeTerminalInline(fmt.Sprintf("  run %s  %s", m.runID, m.runtimeTag())+stat)+srv)
+	title = store.SanitizeTerminalInline(title)
+	meta := store.SanitizeTerminalInline(fmt.Sprintf("  run %s  %s", m.runID, m.runtimeTag()) + stat)
+	if wide {
+		meta += srv
+	} else {
+		// Truncate plain text before applying styles so stacking never wraps the header.
+		budget := m.width - lipgloss.Width("▌ ")
+		if budget < 0 {
+			budget = 0
+		}
+		metaReserve := lipgloss.Width(meta)
+		if metaReserve > budget/2 {
+			metaReserve = budget / 2
+		}
+		titleBudget := budget - metaReserve
+		if titleBudget < 1 && budget > 0 {
+			titleBudget = 1
+		}
+		title = truncateCellWidth(title, titleBudget)
+		room := budget - lipgloss.Width(title)
+		if room < 0 {
+			room = 0
+		}
+		meta = truncateCellWidth(meta, room)
+	}
+	header := lipgloss.NewStyle().Bold(true).Foreground(cAccent).Render("▌ "+title) +
+		lipgloss.NewStyle().Foreground(cFg3).Render(meta)
 	b.WriteString(header + "\n")
 
 	// sticky broadcast banner
@@ -459,9 +581,25 @@ func (m model) View() string {
 		right := m.postsPane(m.width-34, bodyH)
 		b.WriteString(lipgloss.JoinHorizontal(lipgloss.Top, left, "  ", right))
 	} else {
-		b.WriteString(m.rosterPane(m.width, bodyH/2))
+		members := orderedMembers(m.roster)
+		capH := bodyH / 3
+		if capH < 3 {
+			capH = 3
+		}
+		rosterH := len(members) + 1
+		if rosterH > capH {
+			rosterH = capH
+		}
+		if rosterH < 1 {
+			rosterH = 1
+		}
+		postsH := bodyH - rosterH
+		if postsH < 2 {
+			postsH = 2
+		}
+		b.WriteString(m.rosterCompact(m.width, rosterH))
 		b.WriteString(lipgloss.NewStyle().Foreground(cLine).Render(strings.Repeat("─", m.width)) + "\n")
-		b.WriteString(m.postsPane(m.width, bodyH-bodyH/2))
+		b.WriteString(m.postsPane(m.width, postsH))
 	}
 
 	// footer
@@ -509,6 +647,31 @@ func truncateOneLine(s string, n int) string {
 	return s
 }
 
+func truncateCellWidth(s string, n int) string {
+	s = strings.ReplaceAll(s, "\n", " ")
+	if n <= 0 {
+		return ""
+	}
+	if lipgloss.Width(s) <= n {
+		return s
+	}
+	if n == 1 {
+		return "…"
+	}
+	var out strings.Builder
+	width := 0
+	for _, r := range s {
+		rw := lipgloss.Width(string(r))
+		if width+rw > n-1 {
+			break
+		}
+		out.WriteRune(r)
+		width += rw
+	}
+	out.WriteRune('…')
+	return out.String()
+}
+
 func (m model) rosterPane(width, height int) string {
 	var b strings.Builder
 	hdr := lipgloss.NewStyle().Foreground(cFg3).Bold(true).Render("ROSTER")
@@ -518,20 +681,20 @@ func (m model) rosterPane(width, height int) string {
 		return b.String()
 	}
 	// render in the same order orderedMembers produces, grouping contiguously
-	idx := 0
-	lines := 0
+	cursor := m.cursor
+	if cursor < 0 {
+		cursor = 0
+	}
+	if cursor >= len(members) {
+		cursor = len(members) - 1
+	}
+	rendered := []string{}
+	cursorLine := -1
 	lastGroup := ""
-	for _, mem := range members {
-		if lines >= height-1 {
-			break
-		}
+	for idx, mem := range members {
 		if mem.RoleGroup != lastGroup {
 			lastGroup = mem.RoleGroup
-			b.WriteString(lipgloss.NewStyle().Foreground(groupHue(lastGroup)).Bold(true).Render(store.SanitizeTerminalInline(lastGroup)) + "\n")
-			lines++
-			if lines >= height-1 {
-				break
-			}
+			rendered = append(rendered, lipgloss.NewStyle().Foreground(groupHue(lastGroup)).Bold(true).Render(store.SanitizeTerminalInline(lastGroup))+"\n")
 		}
 		dot, color := statusDot(mem.Status)
 		line := fmt.Sprintf("  %s @%-14s %-9s r%d #%d", dot, store.SanitizeTerminalInline(mem.ID), store.SanitizeTerminalInline(mem.Agent), mem.Round, mem.LastSeq)
@@ -539,12 +702,186 @@ func (m model) rosterPane(width, height int) string {
 			line += " ⎇ " + store.SanitizeTerminalInline(mem.Branch)
 		}
 		style := lipgloss.NewStyle().Foreground(color)
-		if m.pane == 0 && idx == m.cursor {
+		if m.pane == 0 && idx == cursor {
 			style = style.Bold(true).Background(lipgloss.AdaptiveColor{Light: "#f3f4f6", Dark: "#17191d"})
 		}
-		b.WriteString(style.Render(truncateOneLine(line, width)) + "\n")
-		lines++
-		idx++
+		if idx == cursor {
+			cursorLine = len(rendered)
+		}
+		rendered = append(rendered, style.Render(truncateOneLine(line, width))+"\n")
+	}
+	avail := height - 1
+	if avail < 1 {
+		return b.String()
+	}
+	if len(rendered) <= avail {
+		for _, line := range rendered {
+			b.WriteString(line)
+		}
+		return b.String()
+	}
+	startLine := 0
+	if cursorLine >= avail {
+		startLine = cursorLine - avail + 1
+	}
+	if maxStart := len(rendered) - avail; startLine > maxStart {
+		startLine = maxStart
+	}
+	if startLine < 0 {
+		startLine = 0
+	}
+	endLine := startLine + avail
+	if endLine > len(rendered) {
+		endLine = len(rendered)
+	}
+	for _, line := range rendered[startLine:endLine] {
+		b.WriteString(line)
+	}
+	return b.String()
+}
+
+func (m model) rosterCompact(width, height int) string {
+	var b strings.Builder
+	hdr := lipgloss.NewStyle().Foreground(cFg3).Bold(true).Render("ROSTER")
+	b.WriteString(hdr + "\n")
+	members := stackedOrderedMembers(m.roster)
+	avail := height - 1
+	if avail < 1 || len(members) == 0 {
+		return b.String()
+	}
+	if width < 8 {
+		width = 8
+	}
+	cursor := m.cursor
+	if cursor < 0 {
+		cursor = 0
+	}
+	if cursor >= len(members) {
+		cursor = len(members) - 1
+	}
+	highlight := lipgloss.AdaptiveColor{Light: "#f3f4f6", Dark: "#17191d"}
+	maxIDLen := 0
+	for _, mem := range members {
+		if n := lipgloss.Width(store.SanitizeTerminalInline(mem.ID)); n > maxIDLen {
+			maxIDLen = n
+		}
+	}
+	idW := maxIDLen
+	if idW > 14 {
+		idW = 14
+	}
+	if idW < 1 {
+		idW = 1
+	}
+
+	if len(members) <= avail {
+		for idx, mem := range members {
+			dot, dotColor := statusDot(mem.Status)
+			id := truncateCellWidth(store.SanitizeTerminalInline(mem.ID), 14)
+			rest := fmt.Sprintf(" @%-*s  r%d #%d", idW, id, mem.Round, mem.LastSeq)
+			status := store.SanitizeTerminalInline(mem.Status)
+			branch := store.SanitizeTerminalInline(mem.Branch)
+			restMax := width - 2
+			if restMax < 1 {
+				restMax = 1
+			}
+			if status == "blocked" || status == "error" {
+				rest += "  " + status
+				if branch != "" && lipgloss.Width(rest)+4+lipgloss.Width(branch) <= restMax {
+					rest += "  ⎇ " + branch
+				}
+			} else if branch != "" {
+				if restMax-lipgloss.Width(rest) > 4 {
+					rest += "  ⎇ " + branch
+				}
+			} else if status != "" && status != "waiting" {
+				if restMax-lipgloss.Width(rest) > 4 {
+					rest += "  " + status
+				}
+			}
+			rest = truncateCellWidth(rest, restMax)
+			barStyle := lipgloss.NewStyle().Foreground(groupHue(mem.RoleGroup))
+			dotStyle := lipgloss.NewStyle().Foreground(dotColor)
+			restStyle := lipgloss.NewStyle().Foreground(cFg)
+			if m.pane == 0 && idx == cursor {
+				barStyle = barStyle.Bold(true).Background(highlight)
+				dotStyle = dotStyle.Bold(true).Background(highlight)
+				restStyle = restStyle.Bold(true).Background(highlight)
+			}
+			line := barStyle.Render("▌") + dotStyle.Render(dot) + restStyle.Render(rest)
+			b.WriteString(line + "\n")
+		}
+		return b.String()
+	}
+
+	const cellW = 24
+	cols := width / cellW
+	if cols < 1 {
+		cols = 1
+	}
+	totalRows := (len(members) + cols - 1) / cols
+	cursorRow := cursor / cols
+	startRow := 0
+	if cursorRow >= avail {
+		startRow = cursorRow - avail + 1
+	}
+	if maxStart := totalRows - avail; maxStart < 0 {
+		startRow = 0
+	} else if startRow > maxStart {
+		startRow = maxStart
+	}
+	endRow := startRow + avail
+	if endRow > totalRows {
+		endRow = totalRows
+	}
+	startPos := startRow * cols
+	endPos := endRow * cols
+	if endPos > len(members) {
+		endPos = len(members)
+	}
+	for idx := startPos; idx < endPos; idx++ {
+		relPos := idx - startPos
+		if relPos > 0 && relPos%cols == 0 {
+			b.WriteString("\n")
+		}
+		mem := members[idx]
+		dot, dotColor := statusDot(mem.Status)
+		cw := cellW
+		if cols == 1 {
+			cw = width
+		}
+		seqStr := fmt.Sprintf("#%d", mem.LastSeq)
+		idMax := 14
+		restMax := cw - 2
+		if cols > 1 {
+			idMax = cw - 1 - 4 - lipgloss.Width(seqStr)
+			if idMax < 4 {
+				idMax = 4
+			}
+			if idMax > 14 {
+				idMax = 14
+			}
+			restMax = cw - 3
+		}
+		id := truncateCellWidth(store.SanitizeTerminalInline(mem.ID), idMax)
+		rest := truncateCellWidth(fmt.Sprintf(" @%s %s", id, seqStr), restMax)
+		barStyle := lipgloss.NewStyle().Foreground(groupHue(mem.RoleGroup))
+		dotStyle := lipgloss.NewStyle().Foreground(dotColor)
+		restStyle := lipgloss.NewStyle().Foreground(cFg)
+		if m.pane == 0 && idx == cursor {
+			barStyle = barStyle.Bold(true).Background(highlight)
+			dotStyle = dotStyle.Bold(true).Background(highlight)
+			restStyle = restStyle.Bold(true).Background(highlight)
+		}
+		cell := barStyle.Render("▌") + dotStyle.Render(dot) + restStyle.Render(rest)
+		b.WriteString(cell)
+		plainLen := 2 + lipgloss.Width(rest)
+		if pad := cw - plainLen; pad > 0 && (relPos+1)%cols != 0 && idx+1 < endPos {
+			b.WriteString(strings.Repeat(" ", pad))
+		}
+	}
+	if endPos > startPos {
+		b.WriteString("\n")
 	}
 	return b.String()
 }
@@ -668,7 +1005,14 @@ func (m model) graphPane(height int) string {
 }
 
 func (m model) footer() string {
-	parts := []string{"tab pane", "j/k nav", "enter expand", "b broadcast", "m msg", "g graph", "o rex-focus", "f follow", "p filter", "q quit"}
+	parts := []string{"tab pane", "j/k nav", "enter expand", "b broadcast", "m msg", "g graph", "o rex-focus", "f follow", "p filter", "L layout", "q quit"}
+	if m.isStacked() && m.server != nil {
+		host := m.server.Host
+		if host == "" {
+			host = "127.0.0.1"
+		}
+		parts = append([]string{fmt.Sprintf("http://%s:%d", store.SanitizeTerminalInline(host), m.server.Port)}, parts...)
+	}
 	if m.err != "" {
 		parts = append([]string{lipgloss.NewStyle().Foreground(cBad).Render("err: " + store.SanitizeTerminalInline(m.err))}, parts...)
 	}
