@@ -116,7 +116,7 @@ swarmctl rex-spawn --run "<RUN_ID>" \
   --json
 ```
 
-如需要指定具体模型，追加 `--model "<MODEL>"`（仅对支持模型参数的交互 CLI 生效；`dsh` 需本机已配置交互式终端 profile 如 `tui` 且不静默忽略 `--model`）。`swarmctl rex-spawn` 底层通过 `swarmctl worker-wrap` 启动本地交互式 CLI（`claude`、`codex`、`agy`、`grok`、`pi`、`dsh`），并自动把 `rex_window_id` 与 `rex_block_id` 回填到 `roster.json`。
+如需要指定具体模型，追加 `--model "<MODEL>"`（仅对支持模型参数的交互 CLI 生效；`dsh` 需本机已配置交互式终端 profile 如 `tui` 且不静默忽略 `--model`）。`swarmctl rex-spawn` 底层通过 `swarmctl worker-wrap` 启动本地交互式 CLI（`claude`、`codex`、`agy`、`grok`、`pi`、`dsh`），自动注入 `SWARMCTL` 绝对路径并把该目录置于 `PATH` 最前（保证 Worker 能可靠调用 `"${SWARMCTL:-swarmctl}"`），并把 `rex_window_id` 与 `rex_block_id` 回填到 `roster.json`。对不可信或低可信模型，建议追加 `--scrub-env`（必要时配合 `--keep-env A,B`，例如 `--scrub-env --keep-env OPENAI_API_KEY`）仅保留业务必需秘密。`--scrub-env` 默认为关（opt-in），采用分段式秘密名匹配（按 `_`/`-`/`.` 与驼峰边界切词），因此 `OPENAI_MAX_TOKENS`、`LLM_TOKENS_LIMIT` 等限额变量与 `SSH_AUTH_SOCK` 这类凭据套接字不会被误 scrub（是否保留 `SSH_AUTH_SOCK` 由你显式决定）；需要保留的 CLI 鉴权变量必须显式列入 `--keep-env`（Unix 精确大小写，Windows 不区分大小写）。
 
 ---
 
@@ -167,7 +167,9 @@ swarmctl worktree landing-check --run "<RUN_ID>" --json
 若任一工作树不干净，先让对应 Worker 或 Coordinator 补齐提交/清理无用产物，直到 `landing-check` 全部通过。
 
 ```bash
-# 2. 按需合入各分支后，清理对应 worktree（完整子参数以 swarmctl worktree remove --help 为准）
+# 2. 按需合入各分支后，先关闭 Worker 窗格（或统一执行
+#    swarmctl stop --run "<RUN_ID>" --close-rex-panes --json），再清理对应 worktree。
+#    尤其在 Windows 上，占用目录的终端会导致 git worktree remove 锁定失败。
 swarmctl worktree remove --run "<RUN_ID>" ... --json
 
 # 3. 写入终态总结帖并优雅停机
@@ -175,4 +177,6 @@ swarmctl post --run "<RUN_ID>" --from coordinator --to all --tag done "<最终�
 swarmctl stop --run "<RUN_ID>" --json
 ```
 
-> 若用户希望收尾时一并关闭本次 Run 创建的看板分屏与 Worker 窗格，追加 `--close-rex-panes`：`swarmctl stop --run "<RUN_ID>" --close-rex-panes --json`。默认保留窗格以便用户事后复盘终端输出。
+> 若用户希望收尾时一并关闭本次 Run 创建的看板分屏与 Worker 窗格，追加 `--close-rex-panes`：`swarmctl stop --run "<RUN_ID>" --close-rex-panes --json`。默认保留窗格以便用户事后复盘终端输出。`worktree remove` 仅在所有权被实证时关闭 Worker Rex block：花名册内引用唯一、不是 Coordinator/Board/调用者 block，且 `rex block inspect`/`call` 元数据匹配 worktree cwd 或 `swarm:<run>:<member>` 属主标记（Worker 启动时会通过 `SWARM_OWNER` 环境变量与终端标题写入该标记）；任何无法证实的情况一律保留窗格并向 stderr 发出提示（除非传 `--keep-pane`；Coordinator/Board block 永不自动关闭）。文件锁重试仅限明确的占用/锁定错误（如 `being used by another process`、`resource busy`、Windows 针对 worktree 内路径的 `unable to unlink ... Access is denied`），其余错误立即失败。
+
+> ⚠️ 已知局限：归属判定是启发式的（cwd / 标题 / 属主标记），尚未改为「创建时登记、只关登记过的窗格」。若你曾在 Worker 的 worktree 目录内手动开过 block，请传 `--keep-pane` 并手动关闭 Worker block。Windows 上 worktree 内的永久 `Access is denied`（ACL）仍可能被当作占用重试，最多多等约 4.5 秒后返回原错误。

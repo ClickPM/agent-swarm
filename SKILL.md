@@ -69,9 +69,9 @@ swarmctl roster add --run "<RUN_ID>" ... --json
 严格遵循 Step 0 读入的 `references/runtime-*.md`，核心差异速览：
 
 - **T3 Code (`references/runtime-t3.md`)**：
-  - 看板：`swarmctl serve --run <RUN_ID> --detach --json` 启动本地 HTTP+SSE 看板（绑定 `127.0.0.1` + 32 字节随机 `token` + `Host`/`Origin` 校验），并用 `preview_open({ target: { kind: "environment-port", port, path: "/?run=<RUN_ID>&token=<TOK>" }, open: true })` 在 T3 侧栏打开并保持开启。**内联 `html_render` 不是蜂群看板**，留给 Coordinator 在需要时渲染最终结果图表。
+  - 看板：`swarmctl serve --run <RUN_ID> --detach --json` 启动本地 HTTP+SSE 看板（绑定 `127.0.0.1` + 32 字节随机 `token` + `Host`/`Origin` 校验），并用 `preview_open({ target: { kind: "environment-port", port, path: "/?run=<RUN_ID>&token=<TOK>" }, open: true })` 在 T3 侧栏打开并保持开启。打开后明确提醒用户点击 Preview 右上角 **“Take Control” /「接管控制」**（Agent 控制的 Preview 固定 `1280×800` 模拟视口，`preview_resize` 不会传到页面；不要循环调用）。看板支持 `layout=auto|portrait|landscape` URL 参数（默认 `auto`）与页面头部布局切换按钮。**内联 `html_render` 不是蜂群看板**，留给 Coordinator 在需要时渲染最终结果图表。
   - 执行模式：默认 **Wave 模式**（`delegate_task(mode: "async", isolation: "shared"|"worktree")`）；**仅当用户明确要求**给角色开持久化/可交互线程时，才启用 **Persistent 模式**（`t3_thread_launch` + `t3_thread_send` + `t3_thread_wait`）。
-  - **T3 严禁手工执行 `swarmctl worktree`**——子工作树统一交由 T3 原生 `isolation: "worktree"` 或 `workspaceStrategy` 管理。
+  - **T3 严禁手工执行 `swarmctl worktree`**——子工作树统一交由 T3 原生 `isolation: "worktree"` 或 `workspaceStrategy` 管理。跨仓库任务注意：本地 `delegate_task` 只在当前线程项目目录运行，Brief 必须使用绝对路径并明确提醒 Worker 先 `cd <target-repo-abs-path>` 再执行 shell 命令，不得误改默认仓库。
 - **Rex Terminal (`references/runtime-rex.md`)**：
   - 看板（Tab 1 右侧 45%）：`swarmctl rex-layout --run <RUN_ID> --json` 在当前 `$REX_BLOCK` 右侧分屏运行 `swarmctl tui --run <RUN_ID>`（`--focus=false`，Coordinator 留在左侧保留焦点）。
   - 角色分组 Tab（Tab 2..N）：用 `swarmctl rex-spawn` 按 `role_group` 分组——同组第 1 个实例新建 `role:<group>` Tab，同组第 2+ 个实例在**同一个角色 Tab 内**交替 `right`/`below` 分屏，绝不为同角色狂开散乱 Tab。
@@ -88,7 +88,7 @@ swarmctl roster add --run "<RUN_ID>" ... --json
 1. **公开且自包含的 Brief**：每个 Worker 启动时没有主会话记忆，Brief 必须写清 `RUN_ID`、`MEMBER_ID`、独占文件、禁改文件、验收标准、以及回报方式（`swarmctl post` 或沙箱受限时的 `BOARD_POST` JSON 块回退）。后续波次先执行 `swarmctl digest --run <RUN_ID> --for <MEMBER_ID>` 注入增量上下文与置顶广播，避免重复塞全量历史。
 2. **双向广播无缝同步**：
    - Coordinator 变更决策或紧急纠偏时，使用 `swarmctl broadcast --run <RUN_ID> --from coordinator --to all "<指令>"` 写入置顶 `[broadcast]`（Rex 自动 2s 防抖唤醒对应 pane；T3 Wave 取消过时 delegate 并通过 `digest` 置顶透传）。
-   - 用户在看板 UI（T3 侧栏 Web 或 Rex 右侧 TUI）发出的广播会写入 `from: "human"` 的 `[broadcast]`，并自动回推主会话（T3 默认经 `acp-mcp-call t3_thread_send` 推入，可用 `--no-t3-push` 关闭；Rex 经 `rex send` 唤醒主 pane）。收到人类广播后立即暂停重排或响应。
+   - 用户在看板 UI（T3 侧栏 Web 或 Rex 右侧 TUI）发出的广播会写入 `from: "human"` 的 `[broadcast]`，并自动回推主会话（T3 中完整 ACP `acp-mcp-call` 优先，否则自动回退至 `t3 thread send` CLI；可用 `swarmctl env --json` 查看 `.t3.push_channel` 自检，或用 `--no-t3-push` 关闭；Rex 经 `rex send` 唤醒主 pane）。收到人类广播后立即暂停重排或响应。
 3. **跨家族 Verifier 实证验收**：验收必须给 `PASS` 或带 `file:line` 与真实命令输出的 `CHANGES_REQUESTED`；小问题 Coordinator 直接随手修，不必为两行改动重拉 Worker。
 4. **熔断与热切换**：同一修复闭环最多 **2 轮（`max_rounds: 2`）**，超限立刻发 `[escalate]` 向用户升级决策；遇到 Provider 额度/容量报错时，按 `role-routing.md` 热切换备用 Provider（保留跨家族原则；若切换用户点名的 Provider 需先告知），并在 `roster.json` 记录原因。
 
@@ -99,7 +99,7 @@ swarmctl roster add --run "<RUN_ID>" ... --json
 在向用户宣告完成或清理任何工作区之前，**必须执行落盘检查（Landing Check）**：
 
 1. **验收工作区状态**：
-   - Rex / tmux / standalone：运行 `swarmctl worktree landing-check --run <RUN_ID> --json`，确认所有分支干净、无遗漏未提交改动、合并无冲突后，再合入主分支并执行 `swarmctl worktree remove`。
+   - Rex / tmux / standalone：运行 `swarmctl worktree landing-check --run <RUN_ID> --json`，确认所有分支干净、无遗漏未提交改动、合并无冲突后，再合入主分支并执行 `swarmctl worktree remove`（仅在所有权实证后关闭对应 Rex/tmux 窗格，否则保留并提示；文件锁重试仅限明确占用错误）。
    - T3：确认所有 `worktree` delegate 的提交/改动已审阅并妥善合入或移交；若使用了 Persistent 模式，收尾时用 `t3_thread_organize(action: "archive")` 归档角色线程。
 2. **发终态帖并停机**：
    ```bash
@@ -114,18 +114,18 @@ swarmctl roster add --run "<RUN_ID>" ... --json
 
 | 命令 | 用途 |
 |---|---|
-| `swarmctl env [--json]` | 探测运行时（`t3`/`rex`/`tmux`/`standalone`）与本机可用 CLI（支持 `--runtime` 覆写） |
+| `swarmctl env [--json]` | 探测运行时与本机 CLI；JSON 含 `swarmctl_path`、`.t3.push_channel` / `.t3.t3_cli` / `.t3.can_push`（支持 `--runtime` 覆写） |
 | `swarmctl init --project DIR --title TITLE [...] [--json]` | 初始化 Run 目录、`plan.json`、`roster.json` 与 `#1 [plan]` |
 | `swarmctl plan get\|set --run ID [...] [--json]` | 读取或更新 `plan.json` |
 | `swarmctl roster add\|update\|list --run ID [...] [--json]` | 增改查 `roster.json` 成员与状态 |
 | `swarmctl post --run ID --from M [--to A,B] [--tag T] [--channel C] [--body-file F] [--no-deliver] [--json] [MSG]` | 追加 `#seq` 到 `board.jsonl` 并触发唤醒路由 |
 | `swarmctl broadcast --run ID --from M [--to all\|coordinator\|@role] [--body-file F] [--json] [MSG]` | 广播置顶指令并推送至主会话 / Workers |
-| `swarmctl read --run ID [--since N] [--to M] [--from M] [--tag T] [--tail N] [--json]` | 查询看板消息 |
-| `swarmctl digest --run ID --for M [--since N] [--max-chars 6000] [--json]` | 生成省 Token 增量摘要（未读广播强制置顶） |
+| `swarmctl read --run ID [--since N] [--to M] [--from M] [--tag T] [--tail N] [--json]` | 查询看板消息；`--since N` 返回 `seq > N`（不含 `#N`） |
+| `swarmctl digest --run ID --for M [--since N] [--max-chars 6000] [--json]` | 生成省 Token 增量摘要（未读广播置顶）；`--since N` 包含 `seq > N`（不含 `#N`） |
 | `swarmctl rex-layout --run ID [--coord-block B] [--ratio 45] [--json]` | Rex Tab 1 右侧分屏运行 TUI 看板（`--focus=false`） |
-| `swarmctl rex-spawn --run ID --id M --role-group G --agent CLI [--model M] [--cwd DIR] [--brief-file F] [--json]` | Rex 角色分组 Tab 派生 Worker（首实例建 Tab，2+ 同 Tab 分屏） |
-| `swarmctl worker-wrap --run ID --id M --agent CLI [--model M] [--brief-file F]` | 输出 OSC 7501 状态灯、运行交互 CLI 并在退出时更新花名册 |
-| `swarmctl worktree create\|list\|landing-check\|remove --run ID [...] [--json]` | 管理隔离 git worktree（仅 Rex/tmux/standalone）与落盘审计 |
+| `swarmctl rex-spawn --run ID --id M --role-group G --agent CLI [--model M] [--cwd DIR] [--brief-file F] [--scrub-env] [--keep-env A,B] [--json]` | Rex 角色分组 Tab 派生 Worker（首实例建 Tab，2+ 同 Tab 分屏；自动注入 `SWARMCTL`+`PATH`） |
+| `swarmctl worker-wrap --run ID --id M --agent CLI [--model M] [--brief-file F] [--scrub-env] [--keep-env A,B]` | 输出 OSC 7501 状态灯、运行交互 CLI、注入 `SWARMCTL`+`PATH` 并在退出时更新花名册 |
+| `swarmctl worktree create\|list\|landing-check\|remove --run ID [...] [--keep-pane] [--json]` | 管理隔离 git worktree（仅 Rex/tmux/standalone）与落盘审计；remove 自动关存活 Worker pane 并重试瞬时锁 |
 | `swarmctl serve --run ID [--port 0] [--detach] [--idle-timeout 2h] [--no-t3-push] [--json]` | 启动本地 HTTP+SSE Web 看板与投递守护进程 |
 | `swarmctl tui --run ID` | 启动终端 TUI 看板（`b` 广播、`m` 纠偏、`o` 跳转 Rex Tab、`g` 拓扑、`f` 跟随、`p` 过滤） |
 | `swarmctl stop --run ID [--close-rex-panes] [--json]` | 优雅停止守护进程并标记 Run 完成 |

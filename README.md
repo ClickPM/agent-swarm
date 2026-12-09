@@ -10,7 +10,7 @@ A universal, runtime-aware multi-agent swarm skill and cross-platform single-bin
 
 ## Highlights
 
-- **Runtime Auto-Detection**: `swarmctl env --json` detects `t3`, `rex`, `tmux`, or `standalone` automatically and loads only the matching runtime execution template (`references/runtime-*.md`).
+- **Runtime Auto-Detection**: `swarmctl env --json` detects `t3`, `rex`, `tmux`, or `standalone` automatically, exposes the absolute `swarmctl_path` plus `.t3.push_channel` / `.t3.t3_cli` / `.t3.can_push`, and loads only the matching runtime execution template (`references/runtime-*.md`).
 - **Heterogeneous Multi-Agent Roster**: Mix providers and models by role strength (e.g., Claude for design, Codex for adversarial code review, Devin/Codex for implementation, Gemini for docs, Pi/DeepSeek for tests) with a **Cross-Family Verifier** default policy.
 - **Single-Binary Cross-Platform Board (`swarmctl`)**: Pure Go (`CGO_ENABLED=0`) binary embedding:
   - **Live Web Board (`swarmctl serve`)**: Embedded zero-CDN responsive SPA (Overview, Board, Role-Grouped Roster, Interactive SVG Mention Graph with timeline replay, Dark/Light themes) rendered in **T3 Code's side panel** via `preview_open` with real-time SSE + `Last-Event-ID` reconnect.
@@ -24,8 +24,8 @@ A universal, runtime-aware multi-agent swarm skill and cross-platform single-bin
   - T3 inline `html_render` is reserved for Coordinator result charts/reports — never overloaded as a polling board.
 - **Bidirectional Broadcast & Wake Router**:
   - Coordinator → `@all` / `@role` sticky broadcasts.
-  - Human in Board UI (T3 sidebar Web or Rex right-pane TUI) → Main Session push (`acp-mcp-call t3_thread_send` in T3, coalesced readiness-checked `rex send` in Rex).
-- **Hardened Local Security**: `127.0.0.1`-only binding, 32-byte crypto-random per-run token, strict RFC 6454 Same-Origin & effective-port validation, `X-Swarm-Token` header required on all mutations, `sessionStorage` reload persistence with URL token scrubbing, `0600` / Windows protected owner-only ACLs (`D:P(A;;GA;;;<SID>)`), terminal control-sequence sanitization, and non-destructive `landing-check` auditing before worktree cleanup.
+  - Human in Board UI (T3 sidebar Web or Rex right-pane TUI) → Main Session push (complete ACP `acp-mcp-call` first in T3, otherwise automatic `t3 thread send` CLI fallback; coalesced readiness-checked `rex send` in Rex).
+- **Hardened Local Security**: `127.0.0.1`-only binding, 32-byte crypto-random per-run token, strict RFC 6454 Same-Origin & effective-port validation, `X-Swarm-Token` header required on all mutations, `sessionStorage` reload persistence with URL token scrubbing, `0600` / Windows protected owner-only ACLs (`D:P(A;;GA;;;<SID>)`), terminal control-sequence sanitization, automatic board-post secret redaction (`[REDACTED]` + `meta.redacted`), optional opt-in worker `--scrub-env` / `--keep-env A,B` with segmented secret-name matching, automatic `SWARMCTL` + `PATH` injection, ownership-verified pane cleanup in `worktree remove` with narrow lock retry, and non-destructive `landing-check` auditing before worktree cleanup.
 
 ---
 
@@ -98,7 +98,7 @@ use Codex for implementation, Claude Opus as cross-model verifier, and Pi for in
 The Coordinator will:
 1. Run `swarmctl env --json` → detect `t3` and load [`references/runtime-t3.md`](references/runtime-t3.md).
 2. Call `orchestrator_capabilities` to resolve live providers/models (never hardcoded).
-3. Start `swarmctl serve --detach` and open the live Web Board in the T3 side panel via `preview_open`.
+3. Start `swarmctl serve --detach` and open the live Web Board in the T3 side panel via `preview_open`; tell the user to click **Take Control** in the preview sidebar (agent-controlled previews use a fixed `1280×800` emulated viewport and `preview_resize` does not reach the page). The board supports `layout=auto|portrait|landscape` (default `auto`) plus a header layout toggle.
 4. Dispatch parallel async `delegate_task` waves (`isolation: "worktree"` for concurrent code edits), run cross-family verification (`max_rounds: 2` circuit breaker), and close cleanly.
 
 To use persistent interactive top-level threads per role instead of default waves, explicitly ask for **persistent thread mode**.
@@ -146,18 +146,18 @@ Tab 3: role:verifier
 
 | Command | Description |
 |---|---|
-| `swarmctl env [--runtime ...] [--json]` | Detect runtime (`t3` / `rex` / `tmux` / `standalone`) & available CLIs |
+| `swarmctl env [--runtime ...] [--json]` | Detect runtime (`t3` / `rex` / `tmux` / `standalone`) & available CLIs; JSON includes `swarmctl_path` and `.t3.push_channel` |
 | `swarmctl init --project DIR --title TITLE [...] [--json]` | Initialize run dir, `plan.json`, `roster.json`, and `#1 [plan]` |
 | `swarmctl plan get\|set --run ID [...] [--json]` | Read or update goal, outcome threads, and file ownership |
 | `swarmctl roster add\|update\|list --run ID [...] [--json]` | Manage member metadata, models, branches, and statuses |
 | `swarmctl post --run ID --from M [--to A,B] [--tag T] [...] [MSG]` | Atomically append `#seq` to `board.jsonl` and trigger wake router |
 | `swarmctl broadcast --run ID --from M [--to all\|coordinator\|@role] [MSG]` | Append sticky `[broadcast]` and push to main session / workers |
-| `swarmctl read --run ID [--since N] [--to M] [--tag T] [--tail N] [--json]` | Query board messages |
-| `swarmctl digest --run ID --for M [--since N] [--max-chars 6000] [--json]` | Priority-first incremental context digest (unread broadcasts pinned first) |
+| `swarmctl read --run ID [--since N] [--to M] [--tag T] [--tail N] [--json]` | Query board messages; `--since N` returns `seq > N` (exclusive of `#N`) |
+| `swarmctl digest --run ID --for M [--since N] [--max-chars 6000] [--json]` | Priority-first incremental context digest (unread broadcasts pinned first); `--since N` includes `seq > N` (exclusive of `#N`) |
 | `swarmctl rex-layout --run ID [--coord-block B] [--ratio 45] [--json]` | Open Tab 1 right-hand TUI Board split (`--focus=false`) + shared delivery daemon |
-| `swarmctl rex-spawn --run ID --id M --role-group G --agent CLI [...] [--json]` | Spawn worker in role-grouped Rex tab (new tab for 1st, split for 2nd+) |
-| `swarmctl worker-wrap --run ID --id M --agent CLI [--model M] [--brief-file F]` | Emit OSC 7501 status, run interactive CLI, update roster on exit |
-| `swarmctl worktree create\|list\|landing-check\|remove --run ID [...] [--json]` | Manage isolated git worktrees (Rex/tmux/standalone) & fail-closed landing audit |
+| `swarmctl rex-spawn --run ID --id M --role-group G --agent CLI [...] [--scrub-env] [--keep-env A,B] [--json]` | Spawn worker in role-grouped Rex tab (new tab for 1st, split for 2nd+); injects `SWARMCTL` + `PATH` |
+| `swarmctl worker-wrap --run ID --id M --agent CLI [--model M] [--brief-file F] [--scrub-env] [--keep-env A,B]` | Emit OSC 7501 status, inject `SWARMCTL` + `PATH`, run interactive CLI, update roster on exit |
+| `swarmctl worktree create\|list\|landing-check\|remove --run ID [...] [--keep-pane] [--json]` | Manage isolated git worktrees (Rex/tmux/standalone) & fail-closed landing audit; remove closes live worker panes unless `--keep-pane` and retries transient locks |
 | `swarmctl serve --run ID [--port 0] [--detach] [--idle-timeout 2h] [--no-t3-push] [--json]` | Start localhost HTTP+SSE Web Board & delivery daemon |
 | `swarmctl tui --run ID` | Open interactive terminal TUI Board |
 | `swarmctl stop --run ID [--close-rex-panes] [--json]` | Gracefully shut down daemon (verified PID/instance), mark run completed |

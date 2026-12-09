@@ -51,7 +51,7 @@ tmux split-window -d -t "role:implementer" -c "<WORKTREE_DIR_2>" \
 tmux select-layout -t "role:implementer" tiled
 ```
 
-> 建议把新建 pane 的 ID（可通过 `-P -F "#{pane_id}"` 捕获）记入 `roster.json`（`swarmctl roster update`），方便后续精准唤醒或排查。
+> 建议把新建 pane 的 ID（可通过 `-P -F "#{pane_id}"` 捕获）记入 `roster.json`（`swarmctl roster update`），方便后续精准唤醒或排查。`worker-wrap` 会自动注入 `SWARMCTL` 绝对路径并把其目录置于 `PATH` 最前，并向当前 pane 写入 `@swarm_owner=swarm:<run>:<member>` 标记（同时设置终端标题）；对不可信模型建议在 `worker-wrap` 命令中追加 `--scrub-env`（可选 `--keep-env A,B`）仅保留业务必需秘密。`--scrub-env` 默认关闭（opt-in），采用分段式秘密名匹配，不会误 scrub `*_MAX_TOKENS`、`*_TOKENS_LIMIT` 或 `SSH_AUTH_SOCK`；`--keep-env` 在 Unix 上精确大小写、Windows 上不区分大小写。
 
 ### 2.3 `tmux` 下的消息传递与唤醒
 
@@ -90,7 +90,13 @@ tmux select-layout -t "role:implementer" tiled
 # 1. 核查所有 worktree 干净度与分支状态
 swarmctl worktree landing-check --run "<RUN_ID>" --json
 
-# 2. 合入确认无误后清理 worktree（子参数以 swarmctl worktree remove --help 为准）
+# 2. 合入确认无误后，先关闭占用这些目录的 Worker tmux pane，再清理 worktree。
+#    `worktree remove` 仅在所有权被实证时关闭 roster 中已登记的 tmux pane：
+#    `#{pane_current_path}`/`#{pane_start_path}` 位于 worktree 内，或 `@swarm_owner`/`#{pane_title}`
+#    等于 `swarm:<run>:<member>`；否则保留 pane 并输出提示（除非传 --keep-pane），
+#    文件锁重试仅限明确的占用/锁定错误，其余错误立即失败。
+#    ⚠️ 已知局限：tmux 的 pane ID 在 tmux 服务重启后可能被复用，当前实现仅凭「目录位于 worktree 内」也会判定归属；
+#    若你在 Worker 的 worktree 目录里手动开过 pane，请传 --keep-pane 并自行关闭 Worker pane。
 swarmctl worktree remove --run "<RUN_ID>" ... --json
 
 # 3. 写入终态总结帖并停止守护进程

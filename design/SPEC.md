@@ -26,7 +26,10 @@
 │   ├── board-mockup.html             # Exported from Claude Artifact Studio
 │   ├── board-preview.png             # Visual preview exported/screenshotted from Artifact Studio
 │   ├── design-tokens.md              # Palette, typography, spacing, narrow/wide responsive rules
-│   └── artifact-meta.json            # Artifact Studio ID, version, export metadata
+│   ├── artifact-meta.json            # Artifact Studio ID, version, export metadata
+│   ├── RESPONSIVE.md                 # Responsive v2 layout contract (landscape/portrait/compact, TUI stacking)
+│   ├── board-mockup-responsive.html  # Self-contained responsive mockup (?layout=auto|portrait|landscape)
+│   └── responsive-*.png              # Reference screenshots per viewport
 ├── references/
 │   ├── runtime-t3.md                 # T3 Code execution template (dual-mode: default wave + opt-in persistent threads)
 │   ├── runtime-rex.md                # Rex execution template (Tab 1 split + role-grouped tabs with same-role splits)
@@ -48,7 +51,7 @@
         ├── store/                    # Atomic file store + flock + JSONL board + digest
         ├── envdetect/                # Deterministic runtime & local agent CLI detector
         ├── worktree/                 # Git worktree manager & landing-check
-        ├── router/                   # Broadcast & wake router (Rex coalesced send, T3 acp-mcp-call, tmux, OSC 7501)
+        ├── router/                   # Broadcast & wake router (Rex coalesced send, T3 acp-mcp-call / `t3 thread send` CLI, tmux, OSC 7501)
         ├── server/                   # Localhost HTTP + SSE server with per-run token + Origin guard + idle TTL
         ├── web/                      # //go:embed Web Board SPA wired to live SSE/REST APIs
         └── tui/                      # Cross-platform Bubble Tea TUI Board
@@ -110,7 +113,11 @@ Output JSON fields:
 2. **Board UI (Human in T3 Sidebar Web or Rex Right-Pane TUI) → Main Session / `@all`**:
    - Appends `#seq [broadcast]` with `from: "human"` and `to: ["coordinator"]` or `["all"]`.
    - **Rex**: Router injects a single-line wake notice into `coordinator.rex_block_id` (and all worker blocks if `to` includes `all`).
-   - **T3 (Recommended Default Strategy)**: When `server.json` has `t3_push_enabled: true` (default when started in T3 with `T3_ACP_MCP_NODE` or `T3_ACP_MCP_CALL` and `T3CODE_THREAD_ID`, disableable via `--no-t3-push`), the server invokes the documented `acp-mcp-call t3_thread_send '{"threadId":"...","message":"...","mode":"queue"}'` to push the broadcast directly into the T3 Main Session!
+   - **T3 (Recommended Default Strategy)**: When `server.json` has `t3_push_enabled: true` (default in T3 when a coordinator thread id resolves — `plan.coord_thread_id` first, then `T3CODE_THREAD_ID` — and a push channel exists; disableable via `--no-t3-push`), the server pushes the broadcast into the T3 Main Session. Channel priority (`swarmctl env --json` → `.t3.push_channel`):
+     1. `acp-node` — `T3_ACP_MCP_NODE` (+ `T3_ACP_MCP_ENDPOINT`/`T3_ACP_MCP_AUTHORIZATION`): `acp-mcp-call t3_thread_send` with `{"threadId":"...","message":"...","mode":"queue"}` on stdin.
+     2. `acp-call` — `T3_ACP_MCP_CALL` (+ same credentials): same payload.
+     3. `t3-cli` — the official `t3` CLI (`SWARM_T3_CLI` → `PATH` → `~/.local/bin/t3`): `t3 thread send --json <threadId> -` with the message on stdin (a busy thread receives it as its next turn). This is the channel for T3 Claude/Codex sessions, which carry no `T3_ACP_MCP_*` variables.
+     The thread id is validated (no leading `-`, no whitespace/control characters) before any channel is used.
    - Security guardrails for HTTP server:
      - Bind strictly to `127.0.0.1:<port>` (never `0.0.0.0`).
      - Generate cryptographic 32-byte hex `token` per run; require `X-Swarm-Token` header (or `?token=` for initial page load & SSE EventSource).
@@ -192,16 +199,18 @@ Output JSON fields:
 ```json
 {"seq":1,"ts":"2026-12-08T15:35:00Z","from":"coordinator","to":["all"],"channel":"main","tag":"plan","body":"Swarm initialized...","meta":{"sticky":false}}
 ```
+- Every append (CLI `post`/`broadcast`, `/api/post`, `/api/broadcast`, Coordinator-recorded `BOARD_POST`) passes through `store.AppendPost`, which redacts secret-shaped content in `body` before it is written (known token formats, PEM private-key blocks, `NAME=value` / `"NAME": "value"` / `Authorization:` pairs whose name looks like a credential). Matches become `[REDACTED]` and `meta.redacted` records the count. Posts written before this change are not rewritten.
 Allowed `tag` values: `plan`, `brief`, `result`, `review`, `broadcast`, `blocker`, `monitor`, `escalate`, `done`, `note`.
 
 ### 3.4 HTTP & SSE API (`swarmctl serve`)
 All `/api/*` endpoints require valid `X-Swarm-Token` header; `?token=` query param is reserved strictly for `GET /` bootstrap and `GET /api/events` (SSE `EventSource`) and is rejected (`401`) on `POST` mutations.
 - `GET /` — Serves embedded Board Web SPA (`index.html`, injects run_id/token cleanly from URL params).
+  Layout is responsive per `design/RESPONSIVE.md`: `<html data-layout="landscape|portrait|compact">` is chosen from the available width *and* aspect ratio (with hysteresis), and can be overridden by `?layout=auto|portrait|landscape` (URL › localStorage › auto) or the header toggle. Forced portrait keeps the app in a 680px left column so a host that misreports a wide viewport (e.g. an agent-controlled T3 preview tab) cannot clip it. URL rewrites never re-add `token`.
 - `GET /api/health` — `{"ok":true,"run_id":"...","runtime":"...","t3_push_enabled":true}`
 - `GET /api/state` — Full snapshot: `{"plan":...,"roster":...,"posts":[...],"graph":{"nodes":[...],"edges":[...]},"server":{"runtime":"...","t3_push_enabled":true,"url":"..."}}`
 - `GET /api/events` — `text/event-stream` SSE streaming `event: update` (incremental new posts + updated roster/plan/graph) and `event: heartbeat` every 15s.
-- `POST /api/post` — Body `{"from":"human","to":["@impl-1"],"channel":"main","tag":"note","body":"..."}` → appends post + triggers delivery router → returns `{"post":...,"delivery":...}`.
-- `POST /api/broadcast` — Body `{"from":"human","to":["all"],"body":"..."}` (or `to: ["coordinator"]`) → appends `[broadcast]` post + triggers Rex send / T3 `acp-mcp-call` push → returns `{"post":...,"delivery":{"mode":"t3_push|rex_send|board_only","ok":true,"targets":[...],"error":""}}`.
+- `POST /api/post` — Body `{"from":"human","to":["@impl-1"],"channel":"main","tag":"note","body":"..."}` → appends post + triggers delivery router → returns `{"seq":N,"post":...,"delivery":...}` (top-level `seq` equals `post.seq`). `to` accepts a string array or a comma-separated string (`"coordinator"`, `"@impl-1,@impl-2"`); a missing/empty `to` means `all`, while invalid elements (`null`, non-strings, empty or malformed ids) are rejected with `400` rather than widened to `all`.
+- `POST /api/broadcast` — Body `{"from":"human","to":["all"],"body":"..."}` (or `to: ["coordinator"]`) → appends `[broadcast]` post + triggers Rex send / T3 `acp-mcp-call` push → returns `{"seq":N,"post":...,"delivery":{"mode":"t3_push|rex_send|board_only","ok":true,"targets":[...],"error":""}}`. Same `to` rules as `/api/post`.
 - `POST /api/roster` — Update member status/note.
 - `POST /api/rex/focus` — (Rex runtime only) Body `{"member_id":"impl-1"}` → runs `rex focus <window_id>` / `rex focus <block_id>` so even Web UI users in Rex can click to focus a worker tab!
 
@@ -215,14 +224,14 @@ All `/api/*` endpoints require valid `X-Swarm-Token` header; `?token=` query par
 | `swarmctl init --project DIR --title TITLE [...] [--json]` | Create run dir, `plan.json`, `roster.json`, `#1 [plan]` |
 | `swarmctl plan get\|set --run ID [...] [--json]` | Read or update `plan.json` |
 | `swarmctl roster add\|update\|list --run ID [...] [--json]` | Manage swarm members and state |
-| `swarmctl post --run ID --from M [--to A,B] [--tag T] [--channel C] [--body-file F] [--no-deliver] [--json] [MSG]` | Append `#seq` to board and trigger wake router |
+| `swarmctl post --run ID --from M [--to A,B] [--tag T] [--channel C] [--body-file F] [--no-deliver] [--json] [MSG]` | Append `#seq` to board and trigger wake router; `--json` returns `{"seq":N,"post":...,"delivery":...}` |
 | `swarmctl broadcast --run ID --from M [--to all\|coordinator\|@role] [--body-file F] [--json] [MSG]` | Broadcast sticky directive + deliver to main session / workers |
-| `swarmctl read --run ID [--since N] [--to M] [--from M] [--tag T] [--tail N] [--json]` | Read board posts |
-| `swarmctl digest --run ID --for M [--since N] [--max-chars 6000] [--json]` | Generate token-efficient incremental brief digest (broadcasts pinned first) |
+| `swarmctl read --run ID [--since N] [--to M] [--from M] [--tag T] [--tail N] [--json]` | Read board posts; `--since N` returns posts with `seq > N` (exclusive) |
+| `swarmctl digest --run ID --for M [--since N] [--max-chars 6000] [--json]` | Generate token-efficient incremental brief digest (broadcasts pinned first; `--since N` is exclusive, `seq > N`) |
 | `swarmctl rex-layout --run ID [--coord-block B] [--ratio 45] [--json]` | Create Tab 1 right split running `swarmctl tui --run ID` (`--focus=false`) |
 | `swarmctl rex-spawn --run ID --id M --role-group G --agent CLI [--model M] [--cwd DIR] [--brief-file F] [--json]` | Spawn worker in role-group Tab (new tab for 1st instance, split inside same tab for 2nd+) |
 | `swarmctl worker-wrap --run ID --id M --agent CLI [--model M] [--brief-file F]` | Emit OSC 7501 status, run interactive CLI, update roster on exit |
 | `swarmctl worktree create\|list\|landing-check\|remove --run ID [...] [--json]` | Manage isolated git worktrees (Rex/tmux) & audit branch cleanliness |
 | `swarmctl serve --run ID [--port 0] [--detach] [--idle-timeout 2h] [--no-t3-push] [--json]` | Run localhost HTTP+SSE Web Board & delivery daemon |
-| `swarmctl tui --run ID` | Launch cross-platform terminal TUI Board (`b` broadcast, `m` steer, `o` jump Rex tab, `g` graph, `f` follow, `p` filter) |
+| `swarmctl tui --run ID` | Launch cross-platform terminal TUI Board (`b` broadcast, `m` steer, `o` jump Rex tab, `g` graph, `f` follow, `p` filter, `L` cycle layout auto/stacked/split) |
 | `swarmctl stop --run ID [--close-rex-panes] [--json]` | Stop daemon cleanly and mark run completed |

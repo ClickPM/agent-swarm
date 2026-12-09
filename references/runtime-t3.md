@@ -23,6 +23,7 @@ T3 Code 原生接管了多 Provider 调度、线程生命周期与 git worktree 
 4. **禁止对子线程发 `t3_thread_send` 做复检**：在 Wave 模式下，每一轮新的审查、复检或二轮修复都必须发起全新的 `delegate_task`（附带最新 Brief、问题清单与 `swarmctl digest`），不要往 `childThreadId` 上追发消息。
 5. **正确取消任务**：需要中止过时或多余的 delegate 时，统一调用 `task_cancel`，绝不对 `childThreadId` 调用 `t3_thread_interrupt`。
 6. **小改动随手修**：Verifier 报出的微小改动（如拼写、单行配置、注释修正）由 Coordinator 直接修复，不必再起一轮 delegate。
+7. **跨仓库路径显式化**：T3 本地 `delegate_task` 只在当前线程的项目目录中运行；跨仓库协作时 Brief 必须全部使用绝对路径，并明确提醒 Worker 在执行 shell 命令前先 `cd <target-repo-abs-path>`，不得误改默认仓库。
 
 ---
 
@@ -60,6 +61,8 @@ swarmctl serve --run "<RUN_ID>" --detach --json
 ```
 
 > **保持开启**：蜂群运行期间**不要关闭**这个侧栏看板标签页，用户需要持续用它观测进度与发送广播。
+>
+> **务必提醒用户接管 Preview**：`preview_open` 打开侧栏看板后，立即明确告诉用户点击 Preview 侧栏右上角的 **“Take Control” /「接管控制」**。Agent 控制的 Preview 标签页以固定 `1280×800` 模拟视口渲染，且 `preview_resize` 不会传播到页面本身——不要反复调用 `preview_resize`。看板 URL 支持 `layout=auto|portrait|landscape` 查询参数（默认 `auto`），页面头部也提供布局切换按钮。
 
 ---
 
@@ -74,6 +77,7 @@ swarmctl serve --run "<RUN_ID>" --detach --json
    - 执行 `swarmctl init`、`swarmctl plan set`、`swarmctl roster add`，并在 `roster.json` 中记录每个成员的 `provider`、`model`、`options` 与 `isolation`。
    - 启动侧栏看板（`swarmctl serve --detach` + `preview_open`）。
 2. **派发 Wave 1（探索 / 实现）**：
+   - 跨仓库任务再次检查 Brief：`delegate_task` 只在当前线程项目目录中执行，因此 Brief 必须使用绝对路径，并明确要求 Worker 先 `cd <target-repo-abs-path>` 再运行 shell 命令、不要修改默认仓库。
    - 只读调研、代码审查、架构分析、互不重叠文档写作 → `isolation: "shared"`。
    - 会并行修改源码或存在依赖安装/编译产物的实现角色 → `isolation: "worktree"`（保证工作树隔离）。
    - 在同一回合中并行发出多个 `delegate_task`：
@@ -121,13 +125,14 @@ swarmctl serve --run "<RUN_ID>" --detach --json
 
 ### 方向 A：看板 Web UI（人类） → 主会话 / `@all`
 
-当 `swarmctl serve` 在 T3 环境下启动，且检测到 `T3CODE_THREAD_ID` 与 `T3_ACP_MCP_NODE`（或 `T3_ACP_MCP_CALL`）时，`server.json` 默认启用 `"t3_push_enabled": true`（如需禁用，启动时传 `--no-t3-push`）。
+当 `swarmctl serve` 在 T3 环境下启动，且检测到任意完整 T3 推送通道时，`server.json` 默认启用 `"t3_push_enabled": true`（如需禁用，启动时传 `--no-t3-push`）。通道优先级为：完整 ACP `acp-mcp-call`（`T3_ACP_MCP_ENDPOINT` + `T3_ACP_MCP_AUTHORIZATION` + `T3_ACP_MCP_NODE`/`T3_ACP_MCP_CALL`）优先；否则自动回退到 `t3` CLI（`t3 thread send --json <threadId> -`，按 `SWARM_T3_CLI` → `PATH` → `$HOME/.local/bin/t3` 解析），因此 Claude/Codex 等非 Antigravity T3 会话同样可获得 `t3_push_enabled: true`。CLI 回退会校验 thread id（禁止前导 `-`，字符集 `[A-Za-z0-9._:%-]`，长度 1–256），并要求 `t3 thread send --json` 输出为无错误字段的 JSON 对象；Windows 上优先使用原生 `t3.exe`（在 `.cmd`/`.bat` 包装下拒绝 cmd.exe 元字符）。可用 `swarmctl env --json` 自检 `.t3.push_channel`、`.t3.t3_cli` 与 `.t3.can_push`。
 
 用户在侧栏 Web 看板发送广播时，触发 `POST /api/broadcast`：
 1. 服务端原子追加 `#seq [broadcast]`（`from: "human"`，`to: ["coordinator"]` 或 `["all"]`，`meta.sticky: true`）到 `board.jsonl`，并通过 SSE 实时广播给前端。
-2. 当 `t3_push_enabled: true` 时，服务端直接调用 T3 官方 ACP 通道将广播推送到主会话：
+2. 当 `t3_push_enabled: true` 时，服务端优先通过完整 ACP 通道将广播推送到主会话；缺少完整 ACP 配置但存在 `t3` CLI 时，自动改用 `t3 thread send --json <threadId> -`（消息原文走 stdin）：
    ```bash
    acp-mcp-call t3_thread_send '{"threadId":"<coord_thread_id>","message":"[Swarm Broadcast #seq] ...","mode":"queue"}'
+   # 或 CLI 回退：printf '%s' '<message>' | t3 thread send --json <threadId> -
    ```
 3. **安全护栏（`swarmctl serve` 内置）**：
    - 仅监听 `127.0.0.1:<port>`，绝不绑定 `0.0.0.0`。

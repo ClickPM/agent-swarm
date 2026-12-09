@@ -33,6 +33,8 @@
   swarmctl digest --run "<RUN_ID>" --for "<MEMBER_ID>" --since "<LAST_READ_SEQ>" --max-chars 6000 --json
   ```
   `digest` 会自动把所有**未读置顶广播（`[broadcast]`）固定在最顶部**，随后按相关性压缩近期帖子，既省 Token 又确保 Worker 绝不会漏掉人类或 Coordinator 的中途转向。
+  - **`--since N` 语义（`read` 与 `digest` 相同）**：返回 `seq > N` 的帖子（**不包含 `#N`**）；若要包含 `#N` 请传 `N-1`，若要从头读取请传 `0`。
+  - **自动 Secrets 脱敏**：`swarmctl post` / `broadcast` 写入 `board.jsonl` 前会自动将常见密钥、Token、私钥块与授权头替换为 `[REDACTED]`，并在 `meta.redacted` 记录替换次数；这是**尽力而为**的纵深防御（基于格式匹配，无法覆盖所有凭证形态，例如参数式 `Authorization: Digest ...` 的 `response` 值目前不会被遮盖），不构成在消息中粘贴密钥的许可；真正的防线是下方的 Secrets Hygiene 硬规则与 `--scrub-env`。
 
 ---
 
@@ -65,16 +67,25 @@ Worker 默认从干净上下文启动，看不到主会话历史。每份 Brief 
 ## Task & Done Criteria
 1. <具体交付目标 1>
 2. <具体交付目标 2>
-3. 必须实际运行以下验证命令并汇报真实退出码与关键输出：
+3. 必须实际运行以下验证命令并汇报真实退出码与关键输出；验证命令必须使用项目配置的解释器 / 工具链（例如 `.venv/bin/python`），不得凭系统默认环境侥幸通过：
    - `<verification command, e.g. go test ./... / npm test / bash scripts/smoke-test.sh>`
+4. 若宿主机 hook / 护栏拦截某条命令，必须如实报告拦截事实与原始错误，使用宿主认可的替代命令继续验证；严禁绕过或禁用安全护栏。
+
+## Secrets Hygiene（硬规则）
+- 严禁打印环境变量清单或批量导出：`env`、`printenv`、`set`、`export -p`、PowerShell `Get-ChildItem Env:` 均在禁止之列。
+- 严禁读取、回显或复制凭据文件、Token、私钥、Cookie 或等价秘密材料；禁止把真实密钥写入代码、提交、日志、看板帖子或测试夹具。
+- 只允许做存在性检查，例如：`[ -n "${VAR:-}" ] && echo set`（输出不得包含变量值）。
+- `--scrub-env` 默认为关（opt-in）；开启后按分段式秘密名匹配 scrub（`*_MAX_TOKENS`、`*_TOKENS_LIMIT` 等限额变量不受影响），需要用到的 CLI 鉴权变量必须显式 `--keep-env`（Unix 精确大小写、Windows 不区分大小写）；`SSH_AUTH_SOCK` 等凭据套接字不会被 scrub，是否保留自行显式决策。
 
 ## Reporting Protocol
 - **常规回报**（完成后或遇到阻塞时立即执行）：
   ```bash
-  swarmctl post --run "<RUN_ID>" --from "<MEMBER_ID>" --to @coordinator --tag result "<简明结论 + 改动文件 + 实测命令结果>"
+  "${SWARMCTL:-swarmctl}" post --run "<RUN_ID>" --from "<MEMBER_ID>" --to @coordinator --tag result "<简明结论 + 改动文件 + 实测命令结果>"
   ```
   遇到阻塞无法推进时立即改用 `--tag blocker` 汇报，不要死磕空转。
 - **沙箱受限回退**：如果当前运行环境的沙箱禁止访问或写入 `~/.agent-swarm/runs/...`，请在最终回复末尾输出一个标准 `BOARD_POST` JSON 代码块（见下方格式），由 Coordinator 代为落盘。
+
+> `swarmctl` 派生的 Worker（`rex-spawn` / `worker-wrap`）会自动注入 `SWARMCTL` 绝对路径并把其目录置于 `PATH` 最前，因此 `"${SWARMCTL:-swarmctl}"` 总是可用；但 T3 `delegate_task` 并非由 `swarmctl` 派生，Coordinator 必须把 `swarmctl env --json` 中 `.swarmctl_path` 的绝对路径显式写进 Brief（例如 `export SWARMCTL=<swarmctl_path>` 或直接替换命令前缀）。
 ```
 
 ---
@@ -114,6 +125,7 @@ Verifier 的核心价值是**用证据把关**，而不是礼貌性夸奖。严�
 2. **文件所有权边界**：确认 `git diff --name-only` 未越权修改同伴文件，无误提交的临时文件或密钥。
 3. **真实命令验证**：亲自运行测试 / 构建 / 冒烟脚本，附带真实退出码与关键输出片段。
 4. **并发、安全与回归风险**：重点检查锁、竞态、路径校验、错误处理与既有功能回归。
+5. **Secrets 泄露检查**：确认代码、提交、日志、看板帖子与测试夹具中没有真实 API Key、Token、私钥或凭据文件内容。
 
 ### 标准结论格式（写入 `--tag review --to @coordinator`）
 
