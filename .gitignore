@@ -1,0 +1,14 @@
+# Build artifacts
+dist/
+*.exe
+*.out
+*.test
+coverage.txt
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.idea/
+.vscode/

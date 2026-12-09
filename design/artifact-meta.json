@@ -1,0 +1,51 @@
+{
+  "platform": "claude-artifact",
+  "note": "Designed and published with Claude's built-in Artifact tool (not Magpie Artifact Studio), per user correction on 2026-12-08.",
+  "artifact_url": "https://claude.ai/artifact/JUBZTEsTT1EmMG3DV6zY6S",
+  "artifact_id": "JUBZTEsTT1EmMG3DV6zY6S",
+  "version": 1,
+  "version_id": "1796773495-8dd0",
+  "title": "Swarm Board",
+  "type": "plain page (untyped HTML)",
+  "visibility": "private (owner only until shared from the page's Share menu)",
+  "published_at": "2026-12-08",
+  "exports": {
+    "html": {
+      "status": "pulled",
+      "method": "Artifact read path=index.html",
+      "pulled_sha256": "611df6b8c8f16dea188fdec56da0259ec86104d4471a697a88b87a64aeea11d8",
+      "postprocess": "Stripped Claude Artifact publish skeleton (forced color-scheme:light + safe-area padding wrapper); content verified byte-identical to published page, then wrapped in a clean standalone <!doctype html> document."
+    },
+    "png": {
+      "status": "rendered-locally",
+      "reason": "Claude Artifact offers no PNG export",
+      "method": "chrome-headless-shell (Playwright 1255) screenshot of the pulled board-mockup.html; left = wide 1280x800 dark #board, right = narrow 440x800 light #graph; deviceScaleFactor 2",
+      "size": "3588x1700"
+    }
+  },
+  "local_files": {
+    "board-mockup.html": {
+      "sha256": "405a5f806c708e2c4049eef52c56e26c6dbaaf9a5215532a3986ba9fa687abce",
+      "bytes": 73280
+    },
+    "board-preview.png": {
+      "sha256": "b7810d96f61bd292fb28ce3ea6c4d2ec56049e350d6feb0486a073bd1d1a2055",
+      "bytes": 697764
+    },
+    "design-tokens.md": {
+      "sha256": "db854a1af66ea1db989f544d6c9a5a55e9f00d7571d24c7b99de46741d2c8b77"
+    }
+  },
+  "verification": {
+    "widths": [
+      "400px roster (rex)",
+      "460px board/graph dark+light",
+      "1100px board/overview/graph dark+light",
+      "1280px preview"
+    ],
+    "horizontal_overflow": "none observed; tabs, pills, <pre>, ownership table scroll in place",
+    "live_wiring": "mock swarmctl serve: GET /api/state with X-Swarm-Token OK, 401 without token, SSE event:update merged post #99, HTML in post body/goal rendered as inert text (no injected elements)",
+    "external_requests": "none (no CDN, no web fonts)"
+  },
+  "pulled_at": "2026-12-08"
+}
