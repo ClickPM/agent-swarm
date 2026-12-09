@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -87,6 +88,9 @@ func TestRound2RexProgramStatusReadinessMatrix(t *testing.T) {
 
 func installMockTmux(t *testing.T) string {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell test fixture")
+	}
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "tmux.log")
 	t.Setenv("TMUX_TEST_LOG", logPath)
@@ -332,6 +336,7 @@ func TestRound2CheckMCPResultStrictShapeMatrix(t *testing.T) {
 }
 
 func TestRound2T3PushRequiresEndpointAuthorizationAndDshRejectsModel(t *testing.T) {
+	hideT3CLI(t)
 	t.Setenv("T3_ACP_MCP_NODE", "")
 	t.Setenv("T3_ACP_MCP_CALL", "/bin/cat")
 	t.Setenv("T3_ACP_MCP_ENDPOINT", "")

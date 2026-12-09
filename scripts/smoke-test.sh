@@ -39,7 +39,7 @@ mkdir -p "$SWARM_HOME" "$REPO"
 BIN="$TMP_ROOT/swarmctl"
 
 # Keep this test completely detached from any live Rex/T3/tmux session.
-unset T3CODE_THREAD_ID T3_ACP_MCP_NODE T3_ACP_MCP_CALL T3_ACP_MCP_ENTRYPOINT
+unset T3CODE_THREAD_ID T3_ACP_MCP_NODE T3_ACP_MCP_CALL T3_ACP_MCP_ENTRYPOINT T3_ACP_MCP_ENDPOINT T3_ACP_MCP_AUTHORIZATION SWARM_T3_CLI
 unset REX_BLOCK REX_SESSION TMUX TMUX_PANE
 
 "$SKILL_DIR/scripts/build.sh" --out "$BIN" >/dev/null
@@ -53,7 +53,7 @@ git -C "$REPO" commit -q -m initial
 
 echo "[1/7] env"
 "$BIN" env --runtime standalone --json > "$TMP_ROOT/env.json"
-jq -e '.runtime == "standalone"' "$TMP_ROOT/env.json" >/dev/null
+jq -e '.runtime == "standalone" and .swarmctl_path != "" and .swarmctl_path != null and .t3.push_channel != ""' "$TMP_ROOT/env.json" >/dev/null
 
 echo "[2/7] init, plan, roster"
 "$BIN" init --project "$REPO" --title "Smoke Test Swarm" --runtime standalone --json > "$TMP_ROOT/init.json"
@@ -69,9 +69,9 @@ jq -e '.members | length == 1 and .[0].id == "impl-1" and .[0].status == "workin
 
 echo "[3/7] post, broadcast, read, digest"
 "$BIN" post --run "$RUN_ID" --from coordinator --to all --tag note --json -- "--help" > "$TMP_ROOT/post.json"
-jq -e '.post.body == "--help" and .post.seq == 2' "$TMP_ROOT/post.json" >/dev/null
+jq -e '.post.body == "--help" and .post.seq == 2 and .seq == 2' "$TMP_ROOT/post.json" >/dev/null
 "$BIN" broadcast --run "$RUN_ID" --from coordinator --to all --no-deliver --json "Pinned smoke broadcast" > "$TMP_ROOT/broadcast.json"
-jq -e '.post.tag == "broadcast" and .post.meta.sticky == true' "$TMP_ROOT/broadcast.json" >/dev/null
+jq -e '.post.tag == "broadcast" and .post.meta.sticky == true and .seq == 3' "$TMP_ROOT/broadcast.json" >/dev/null
 "$BIN" read --run "$RUN_ID" --tail 2 --json > "$TMP_ROOT/read.json"
 jq -e 'length == 2 and .[-1].body == "Pinned smoke broadcast"' "$TMP_ROOT/read.json" >/dev/null
 "$BIN" digest --run "$RUN_ID" --for impl-1 --since 0 --max-chars 6000 --json > "$TMP_ROOT/digest.json"

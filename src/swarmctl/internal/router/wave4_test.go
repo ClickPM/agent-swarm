@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -245,12 +246,21 @@ func TestWave4RexSpawnPreservesFastTerminalStatus(t *testing.T) {
 }
 
 func TestWave4T3HelpersMCPResultsAndHumanBroadcastOnlyAutoPush(t *testing.T) {
-	exe, args := t3CallCommandArgs("windows", `C:\tools\mcp.CMD`)
-	if exe != "cmd.exe" || strings.Join(args, "|") != `/c|C:\tools\mcp.CMD|t3_thread_send|-` {
+	exe, args, cmdLine, err := t3CallCommandArgs("windows", `C:\tools\mcp.CMD`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exe != "cmd.exe" || len(args) != 4 || args[3] != `"C:\tools\mcp.CMD" t3_thread_send -` {
 		t.Fatalf("windows cmd dispatch = %q %#v", exe, args)
 	}
-	exe, args = t3CallCommandArgs("linux", "/opt/mcp-call")
-	if exe != "/opt/mcp-call" || strings.Join(args, "|") != "t3_thread_send|-" {
+	if cmdLine == "" {
+		t.Fatal("windows cmd dispatch missing cmdLine")
+	}
+	exe, args, cmdLine, err = t3CallCommandArgs("linux", "/opt/mcp-call")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exe != "/opt/mcp-call" || strings.Join(args, "|") != "t3_thread_send|-" || cmdLine != "" {
 		t.Fatalf("unix call dispatch = %q %#v", exe, args)
 	}
 	if err := checkMCPResult([]byte(`{"isError":true}`)); err == nil {
@@ -266,40 +276,45 @@ func TestWave4T3HelpersMCPResultsAndHumanBroadcastOnlyAutoPush(t *testing.T) {
 		t.Fatalf("successful MCP envelope rejected: %v", err)
 	}
 
-	dir := t.TempDir()
-	logPath := filepath.Join(dir, "t3.log")
-	call := writeExecutable(t, dir, "mock-t3-call", `
+	if runtime.GOOS == "windows" {
+		return
+	}
+	t.Run("posix mock", func(t *testing.T) {
+		dir := t.TempDir()
+		logPath := filepath.Join(dir, "t3.log")
+		call := writeExecutable(t, dir, "mock-t3-call", `
 printf 'called\n' > "$T3_TEST_LOG"
 cat >/dev/null
 printf '%s' '{"result":{"ok":true}}'
 `)
-	// An incomplete node channel must not mask a usable call channel.
-	t.Setenv("T3_ACP_MCP_NODE", "")
-	t.Setenv("T3_ACP_MCP_ENDPOINT", "https://mcp.example.invalid")
-	t.Setenv("T3_ACP_MCP_AUTHORIZATION", "Bearer test")
-	t.Setenv("T3_ACP_MCP_CALL", call)
-	t.Setenv("T3_TEST_LOG", logPath)
+		// An incomplete node channel must not mask a usable call channel.
+		t.Setenv("T3_ACP_MCP_NODE", "")
+		t.Setenv("T3_ACP_MCP_ENDPOINT", "https://mcp.example.invalid")
+		t.Setenv("T3_ACP_MCP_AUTHORIZATION", "Bearer test")
+		t.Setenv("T3_ACP_MCP_CALL", call)
+		t.Setenv("T3_TEST_LOG", logPath)
 
-	t.Setenv("SWARM_HOME", t.TempDir())
-	runDir, plan, err := store.InitRun(store.InitOptions{ProjectDir: t.TempDir(), Title: "t3", Runtime: "t3", T3Mode: "wave"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := New(runDir, plan.Runtime, true, "thread-1")
-	worker := r.DeliverSync(context.Background(), &store.Post{Seq: 2, From: "impl-1", To: []string{"coordinator"}, Tag: "result", Body: "ordinary result"})
-	if worker.Mode != "board_only" {
-		t.Fatalf("worker result triggered delivery mode %q", worker.Mode)
-	}
-	if _, err := os.Stat(logPath); !os.IsNotExist(err) {
-		t.Fatalf("worker result invoked T3 push; stat err=%v", err)
-	}
-	human := r.DeliverSync(context.Background(), &store.Post{Seq: 3, From: "human", To: []string{"coordinator"}, Tag: "broadcast", Body: "direction"})
-	if human.Mode != "t3_push" {
-		t.Fatalf("human broadcast delivery = %+v, want t3_push", human)
-	}
-	if data, err := os.ReadFile(logPath); err != nil || !strings.Contains(string(data), "called") {
-		t.Fatalf("human broadcast did not invoke T3 push: %q, %v", data, err)
-	}
+		t.Setenv("SWARM_HOME", t.TempDir())
+		runDir, plan, err := store.InitRun(store.InitOptions{ProjectDir: t.TempDir(), Title: "t3", Runtime: "t3", T3Mode: "wave"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := New(runDir, plan.Runtime, true, "thread-1")
+		worker := r.DeliverSync(context.Background(), &store.Post{Seq: 2, From: "impl-1", To: []string{"coordinator"}, Tag: "result", Body: "ordinary result"})
+		if worker.Mode != "board_only" {
+			t.Fatalf("worker result triggered delivery mode %q", worker.Mode)
+		}
+		if _, err := os.Stat(logPath); !os.IsNotExist(err) {
+			t.Fatalf("worker result invoked T3 push; stat err=%v", err)
+		}
+		human := r.DeliverSync(context.Background(), &store.Post{Seq: 3, From: "human", To: []string{"coordinator"}, Tag: "broadcast", Body: "direction"})
+		if human.Mode != "t3_push" {
+			t.Fatalf("human broadcast delivery = %+v, want t3_push", human)
+		}
+		if data, err := os.ReadFile(logPath); err != nil || !strings.Contains(string(data), "called") {
+			t.Fatalf("human broadcast did not invoke T3 push: %q, %v", data, err)
+		}
+	})
 }
 
 func TestWave4WorkerWrapMissingBriefFailsBeforeLaunch(t *testing.T) {

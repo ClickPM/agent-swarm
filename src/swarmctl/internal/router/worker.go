@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 
@@ -64,6 +66,198 @@ func BuildAgentCmdWithOpts(agent, model, prompt, dshProfile string, extraArgs []
 	return append([]string{agent}, args...), nil
 }
 
+type WorkerEnvOpts struct {
+	SwarmctlPath string
+	ScrubEnv     bool
+	KeepEnv      []string
+	GOOS         string // defaults to runtime.GOOS when empty
+}
+
+func dirForOS(goos, path string) string {
+	if goos == "windows" {
+		ix := strings.LastIndexAny(path, `\/`)
+		if ix < 0 {
+			return "."
+		}
+		if ix == 0 {
+			return path[:1]
+		}
+		if ix == 2 && len(path) > 2 && path[1] == ':' {
+			return path[:3]
+		}
+		return path[:ix]
+	}
+	return filepath.Dir(path)
+}
+
+func envKey(entry string) string {
+	if ix := strings.IndexByte(entry, '='); ix >= 0 {
+		return entry[:ix]
+	}
+	return entry
+}
+
+func keepEnvSet(keep []string, caseInsensitive bool) map[string]bool {
+	out := map[string]bool{}
+	for _, item := range keep {
+		for _, part := range strings.Split(item, ",") {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			if caseInsensitive {
+				part = strings.ToUpper(part)
+			}
+			out[part] = true
+		}
+	}
+	return out
+}
+
+func sameEnvKey(a, b string, caseInsensitive bool) bool {
+	if caseInsensitive {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+func samePathEntry(a, b string, windows bool) bool {
+	if windows {
+		trim := func(s string) string {
+			return strings.TrimRight(s, `\/`)
+		}
+		return strings.EqualFold(trim(a), trim(b))
+	}
+	return a == b
+}
+
+// BuildWorkerEnv constructs the child worker environment, optionally scrubbing
+// secret-shaped variables and always injecting the swarmctl binary location.
+func BuildWorkerEnv(base []string, opts WorkerEnvOpts) []string {
+	goos := opts.GOOS
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	windows := goos == "windows"
+	pathSep := ":"
+	if windows {
+		pathSep = ";"
+	}
+
+	keep := keepEnvSet(opts.KeepEnv, windows)
+	filtered := make([]string, 0, len(base)+2)
+	if opts.ScrubEnv {
+		for _, entry := range base {
+			key := envKey(entry)
+			lookup := key
+			if windows {
+				lookup = strings.ToUpper(key)
+			}
+			if !keep[lookup] && store.IsSecretEnvName(key) {
+				continue
+			}
+			filtered = append(filtered, entry)
+		}
+	} else {
+		filtered = append(filtered, base...)
+	}
+
+	if opts.SwarmctlPath == "" {
+		return filtered
+	}
+
+	swarmDir := dirForOS(goos, opts.SwarmctlPath)
+	pathKey := "PATH"
+	pathValues := []string{}
+	pathInserted := false
+	swarmInserted := false
+	const pathPlaceholder = "\x00swarm-path\x00"
+	const swarmPlaceholder = "\x00swarmctl\x00"
+	kept := make([]string, 0, len(filtered)+2)
+	for _, entry := range filtered {
+		key := envKey(entry)
+		if sameEnvKey(key, "PATH", windows) {
+			if !pathInserted {
+				kept = append(kept, pathPlaceholder)
+				pathInserted = true
+				pathKey = key
+			}
+			if ix := strings.IndexByte(entry, '='); ix >= 0 {
+				pathValues = append(pathValues, entry[ix+1:])
+			}
+			continue
+		}
+		if sameEnvKey(key, "SWARMCTL", windows) {
+			if !swarmInserted {
+				kept = append(kept, swarmPlaceholder)
+				swarmInserted = true
+			}
+			continue
+		}
+		kept = append(kept, entry)
+	}
+
+	mergedParts := []string{swarmDir}
+	seen := map[string]bool{}
+	pathKeyForSeen := func(v string) string {
+		if windows {
+			return strings.ToUpper(strings.TrimRight(v, `\/`))
+		}
+		return v
+	}
+	seen[pathKeyForSeen(swarmDir)] = true
+	for _, value := range pathValues {
+		for _, part := range strings.Split(value, pathSep) {
+			if part == "" {
+				continue
+			}
+			if samePathEntry(part, swarmDir, windows) {
+				continue
+			}
+			key := pathKeyForSeen(part)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			mergedParts = append(mergedParts, part)
+		}
+	}
+	pathEntry := pathKey + "=" + strings.Join(mergedParts, pathSep)
+	swarmEntry := "SWARMCTL=" + opts.SwarmctlPath
+	for i, entry := range kept {
+		switch entry {
+		case pathPlaceholder:
+			kept[i] = pathEntry
+		case swarmPlaceholder:
+			kept[i] = swarmEntry
+		}
+	}
+	if !pathInserted {
+		kept = append(kept, pathEntry)
+	}
+	if !swarmInserted {
+		kept = append(kept, swarmEntry)
+	}
+	return kept
+}
+
+func prependedPathEntry(base []string, swarmctlPath, goos string) string {
+	if swarmctlPath == "" {
+		return ""
+	}
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	windows := goos == "windows"
+	env := BuildWorkerEnv(base, WorkerEnvOpts{SwarmctlPath: swarmctlPath, GOOS: goos})
+	for _, entry := range env {
+		if sameEnvKey(envKey(entry), "PATH", windows) {
+			return entry
+		}
+	}
+	return ""
+}
+
 func knownAgent(agent string) bool {
 	switch agent {
 	case "claude", "pi", "codex", "grok", "agy", "dsh":
@@ -80,6 +274,8 @@ type WorkerWrapOpts struct {
 	BriefFile  string
 	DshProfile string
 	ExtraArgs  []string
+	ScrubEnv   bool
+	KeepEnv    []string
 }
 
 // WorkerWrap emits OSC 7501 status, runs the interactive agent CLI with
@@ -117,6 +313,16 @@ func WorkerWrap(opts WorkerWrapOpts) int {
 	setStatus("working")
 	EmitOSC7501(os.Stdout, "working", id, "")
 
+	if plan, err := store.LoadPlan(opts.RunDir); err == nil && plan.RunID != "" {
+		ownerTag := fmt.Sprintf("swarm:%s:%s", plan.RunID, id)
+		fmt.Fprintf(os.Stdout, "\x1b]2;%s\x1b\\", stripControl(ownerTag))
+		if os.Getenv("TMUX") != "" {
+			if pane := os.Getenv("TMUX_PANE"); pane != "" && validateRexID(pane) == nil {
+				_ = exec.Command("tmux", "set-option", "-p", "-t", pane, "@swarm_owner", ownerTag).Run()
+			}
+		}
+	}
+
 	argv, err := BuildAgentCmdWithOpts(opts.Agent, opts.Model, prompt, opts.DshProfile, opts.ExtraArgs)
 	if err != nil {
 		if knownAgent(opts.Agent) {
@@ -138,7 +344,7 @@ func WorkerWrap(opts WorkerWrapOpts) int {
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-	cmd.Env = os.Environ()
+	cmd.Env = BuildWorkerEnv(os.Environ(), WorkerEnvOpts{SwarmctlPath: envdetect.SwarmctlPath(), ScrubEnv: opts.ScrubEnv, KeepEnv: opts.KeepEnv})
 
 	// forward signals to the child
 	sigCh := make(chan os.Signal, 4)

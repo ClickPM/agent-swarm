@@ -371,14 +371,26 @@ func NormalizeID(id string) string {
 }
 
 // NormalizeTargets splits comma lists, normalizes ids, dedupes, defaults to ["all"].
-func NormalizeTargets(input []string) []string {
+// Invalid target elements (empty, malformed ids) are rejected with an error.
+func NormalizeTargets(input []string) ([]string, error) {
+	if len(input) == 0 {
+		return []string{"all"}, nil
+	}
 	seen := map[string]bool{}
 	out := []string{}
 	for _, item := range input {
+		if strings.TrimSpace(item) == "" {
+			return nil, errors.New("invalid target: empty target element")
+		}
 		for _, part := range strings.Split(item, ",") {
 			p := NormalizeID(part)
 			if p == "" {
-				continue
+				return nil, fmt.Errorf("invalid target in %q: empty target", item)
+			}
+			if p != "all" {
+				if err := ValidateID("target", p); err != nil {
+					return nil, err
+				}
 			}
 			if !seen[p] {
 				seen[p] = true
@@ -386,10 +398,7 @@ func NormalizeTargets(input []string) []string {
 			}
 		}
 	}
-	if len(out) == 0 {
-		out = []string{"all"}
-	}
-	return out
+	return out, nil
 }
 
 type PostInput struct {
@@ -421,17 +430,14 @@ func AppendPost(runDir string, in PostInput) (*Post, error) {
 	if in.Channel == "" {
 		in.Channel = "main"
 	}
-	to := NormalizeTargets(in.To)
-	for _, target := range to {
-		if target != "all" {
-			if err := ValidateID("target", target); err != nil {
-				return nil, err
-			}
-		}
+	to, err := NormalizeTargets(in.To)
+	if err != nil {
+		return nil, err
 	}
+	body, redacted := RedactSecrets(in.Body)
 
 	var post *Post
-	err := withLock(runDir, func() error {
+	err = withLock(runDir, func() error {
 		boardPath := filepath.Join(runDir, "board.jsonl")
 
 		// Validate roster before touching the board so metadata corruption never
@@ -473,8 +479,8 @@ func AppendPost(runDir string, in PostInput) (*Post, error) {
 			To:      to,
 			Channel: in.Channel,
 			Tag:     in.Tag,
-			Body:    in.Body,
-			Meta:    PostMeta{Sticky: in.Sticky || in.Tag == "broadcast"},
+			Body:    body,
+			Meta:    PostMeta{Sticky: in.Sticky || in.Tag == "broadcast", Redacted: redacted},
 		}
 		line, err := json.Marshal(p)
 		if err != nil {

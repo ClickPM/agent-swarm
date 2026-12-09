@@ -7,12 +7,35 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"agent-swarm/swarmctl/internal/store"
 )
+
+func hideT3CLI(t *testing.T) {
+	t.Helper()
+	t.Setenv("SWARM_T3_CLI", "")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
+	parts := filepath.SplitList(os.Getenv("PATH"))
+	kept := make([]string, 0, len(parts))
+	for _, dir := range parts {
+		hasT3 := false
+		for _, name := range []string{"t3", "t3.exe", "t3.cmd", "t3.bat"} {
+			if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+				hasT3 = true
+				break
+			}
+		}
+		if !hasT3 {
+			kept = append(kept, dir)
+		}
+	}
+	t.Setenv("PATH", strings.Join(kept, string(os.PathListSeparator)))
+}
 
 func newRouterRun(t *testing.T) (string, *store.Plan) {
 	t.Helper()
@@ -31,6 +54,9 @@ func newRouterRun(t *testing.T) (string, *store.Plan) {
 
 func writeExecutable(t *testing.T, dir, name, body string) string {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell test fixture")
+	}
 	path := filepath.Join(dir, name)
 	if err := os.WriteFile(path, []byte("#!/bin/sh\nset -eu\n"+body), 0o755); err != nil {
 		t.Fatalf("write executable %s: %v", name, err)
@@ -40,6 +66,9 @@ func writeExecutable(t *testing.T, dir, name, body string) string {
 
 func installMockRex(t *testing.T) (logPath, counterPath string) {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell test fixture")
+	}
 	dir := t.TempDir()
 	logPath = filepath.Join(dir, "rex.log")
 	counterPath = filepath.Join(dir, "counter")

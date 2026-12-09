@@ -60,7 +60,8 @@ type Roster struct {
 }
 
 type PostMeta struct {
-	Sticky bool `json:"sticky"`
+	Sticky   bool `json:"sticky"`
+	Redacted int  `json:"redacted,omitempty"`
 }
 
 type Post struct {

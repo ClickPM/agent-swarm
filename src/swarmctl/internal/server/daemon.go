@@ -55,8 +55,8 @@ func checkDaemonCompat(si *store.ServerInfo, opts DaemonOpts) error {
 		return fmt.Errorf("existing daemon runtime %q is incompatible with requested runtime %q", si.Runtime, opts.Runtime)
 	}
 	coordThread := opts.CoordThreadID
-	if coordThread == "" && opts.Runtime == "t3" {
-		coordThread = os.Getenv("T3CODE_THREAD_ID")
+	if opts.Runtime == "t3" {
+		coordThread = envdetect.ResolveCoordThreadID(opts.CoordThreadID)
 	}
 	if opts.CoordThreadID != "" && si.CoordThreadID != opts.CoordThreadID {
 		return fmt.Errorf("existing daemon coord_thread_id %q is incompatible with requested %q", si.CoordThreadID, opts.CoordThreadID)
@@ -70,7 +70,7 @@ func checkDaemonCompat(si *store.ServerInfo, opts DaemonOpts) error {
 			return fmt.Errorf("existing daemon idle_timeout %ds is incompatible with requested %ds", si.IdleTimeoutSec, wantSec)
 		}
 	}
-	wantT3Push := opts.Runtime == "t3" && !opts.NoT3Push && envdetect.CanT3Push(coordThread)
+	wantT3Push := opts.Runtime == "t3" && !opts.NoT3Push && envdetect.CanT3PushForThread(coordThread)
 	if opts.NoT3Push && si.T3PushEnabled {
 		return errors.New("existing daemon has t3 push enabled, incompatible with --no-t3-push")
 	}
@@ -191,10 +191,10 @@ func EnsureDaemon(opts DaemonOpts) (*store.ServerInfo, error) {
 // RunForeground runs the server in the foreground until signal/shutdown.
 func RunForeground(opts DaemonOpts) (*store.ServerInfo, error) {
 	coordThread := opts.CoordThreadID
-	if coordThread == "" && opts.Runtime == "t3" {
-		coordThread = os.Getenv("T3CODE_THREAD_ID")
+	if opts.Runtime == "t3" {
+		coordThread = envdetect.ResolveCoordThreadID(opts.CoordThreadID)
 	}
-	t3push := opts.Runtime == "t3" && !opts.NoT3Push && envdetect.CanT3Push(coordThread)
+	t3push := opts.Runtime == "t3" && !opts.NoT3Push && envdetect.CanT3PushForThread(coordThread)
 	srv, err := New(opts.RunDir, opts.Runtime, t3push, coordThread)
 	if err != nil {
 		return nil, err

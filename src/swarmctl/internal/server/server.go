@@ -177,14 +177,61 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, state)
 }
 
+type targetList []string
+
+func (t *targetList) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*t = nil
+		return nil
+	}
+	if strings.HasPrefix(trimmed, `"`) {
+		var raw string
+		if err := json.Unmarshal(data, &raw); err != nil {
+			return err
+		}
+		if raw == "" {
+			*t = nil
+			return nil
+		}
+		*t = []string{raw}
+		return nil
+	}
+	if strings.HasPrefix(trimmed, `[`) {
+		var elems []json.RawMessage
+		if err := json.Unmarshal(data, &elems); err != nil {
+			return err
+		}
+		if len(elems) == 0 {
+			*t = nil
+			return nil
+		}
+		out := make([]string, 0, len(elems))
+		for _, elem := range elems {
+			et := strings.TrimSpace(string(elem))
+			if !strings.HasPrefix(et, `"`) {
+				return errors.New("to must be a string or string array")
+			}
+			var sv string
+			if err := json.Unmarshal(elem, &sv); err != nil {
+				return err
+			}
+			out = append(out, sv)
+		}
+		*t = out
+		return nil
+	}
+	return errors.New("to must be a string or string array")
+}
+
 type postRequest struct {
-	From      string   `json:"from"`
-	To        []string `json:"to"`
-	Channel   string   `json:"channel"`
-	Tag       string   `json:"tag"`
-	Body      string   `json:"body"`
-	Sticky    bool     `json:"sticky"`
-	NoDeliver bool     `json:"no_deliver"`
+	From      string     `json:"from"`
+	To        targetList `json:"to"`
+	Channel   string     `json:"channel"`
+	Tag       string     `json:"tag"`
+	Body      string     `json:"body"`
+	Sticky    bool       `json:"sticky"`
+	NoDeliver bool       `json:"no_deliver"`
 }
 
 func decodePost(w http.ResponseWriter, r *http.Request, req *postRequest) bool {
@@ -206,7 +253,7 @@ func (s *Server) appendAndDeliver(r *http.Request, in store.PostInput, noDeliver
 		return map[string]any{"error": err.Error()}, 400
 	}
 	s.wake()
-	out := map[string]any{"post": post}
+	out := map[string]any{"seq": post.Seq, "post": post}
 	if !noDeliver {
 		out["delivery"] = s.router.Deliver(r.Context(), post)
 	}
@@ -219,7 +266,7 @@ func (s *Server) handlePost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, code := s.appendAndDeliver(r, store.PostInput{
-		From: req.From, To: req.To, Channel: req.Channel, Tag: req.Tag, Body: req.Body, Sticky: req.Sticky,
+		From: req.From, To: []string(req.To), Channel: req.Channel, Tag: req.Tag, Body: req.Body, Sticky: req.Sticky,
 	}, req.NoDeliver)
 	writeJSON(w, code, out)
 }
@@ -230,7 +277,7 @@ func (s *Server) handleBroadcast(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, code := s.appendAndDeliver(r, store.PostInput{
-		From: req.From, To: req.To, Channel: "main", Tag: "broadcast", Body: req.Body, Sticky: true,
+		From: req.From, To: []string(req.To), Channel: "main", Tag: "broadcast", Body: req.Body, Sticky: true,
 	}, req.NoDeliver)
 	writeJSON(w, code, out)
 }

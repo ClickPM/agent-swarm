@@ -44,19 +44,72 @@ type cliResult struct {
 
 func isolatedCLIEnv(home, mockDir string) []string {
 	env := []string{}
+	dropExact := func(key string, names ...string) bool {
+		for _, n := range names {
+			if strings.EqualFold(key, n) {
+				return true
+			}
+		}
+		return false
+	}
 	for _, item := range os.Environ() {
 		key := strings.SplitN(item, "=", 2)[0]
-		switch key {
-		case "SWARM_HOME", "SWARMCTL_HELPER_PROCESS", "T3CODE_THREAD_ID", "T3_ACP_MCP_NODE", "T3_ACP_MCP_CALL", "T3_ACP_MCP_ENTRYPOINT", "REX_BLOCK", "REX_SESSION", "TMUX", "TMUX_PANE":
+		upper := strings.ToUpper(key)
+		if strings.HasPrefix(upper, "T3") || strings.HasPrefix(upper, "REX") || strings.HasPrefix(upper, "TMUX") {
+			continue
+		}
+		if dropExact(key, "SWARM_HOME", "SWARMCTL_HELPER_PROCESS", "SWARM_T3_CLI", "HOME", "USERPROFILE", "PATH") {
 			continue
 		}
 		env = append(env, item)
 	}
-	path := os.Getenv("PATH")
+	// Strip host PATH dirs containing a real t3/rex binary so resolution never
+	// bypasses the mock dir — unless the dir also provides git (system dirs).
+	hostPath := ""
+	for _, item := range os.Environ() {
+		if strings.EqualFold(strings.SplitN(item, "=", 2)[0], "PATH") {
+			hostPath = strings.SplitN(item, "=", 2)[1]
+			break
+		}
+	}
+	runtimeBinaries := []string{"t3", "t3.exe", "t3.cmd", "t3.bat", "rex", "rex.exe", "rex.cmd"}
+	kept := []string{}
+	for _, dir := range filepath.SplitList(hostPath) {
+		if dir == "" {
+			continue
+		}
+		hasRuntime := false
+		for _, name := range runtimeBinaries {
+			if st, err := os.Stat(filepath.Join(dir, name)); err == nil && !st.IsDir() {
+				hasRuntime = true
+				break
+			}
+		}
+		if hasRuntime {
+			hasGit := false
+			for _, name := range []string{"git", "git.exe"} {
+				if st, err := os.Stat(filepath.Join(dir, name)); err == nil && !st.IsDir() {
+					hasGit = true
+					break
+				}
+			}
+			if !hasGit {
+				continue
+			}
+		}
+		kept = append(kept, dir)
+	}
+	path := strings.Join(kept, string(os.PathListSeparator))
 	if mockDir != "" {
 		path = mockDir + string(os.PathListSeparator) + path
 	}
-	return append(env, "SWARM_HOME="+home, "SWARMCTL_HELPER_PROCESS=1", "PATH="+path)
+	// host home isolation: the child must never discover a real ~/.local/bin/t3
+	isolatedHome := filepath.Join(home, "home")
+	_ = os.MkdirAll(isolatedHome, 0o755)
+	return append(env,
+		"SWARM_HOME="+home, "SWARMCTL_HELPER_PROCESS=1", "PATH="+path,
+		"HOME="+isolatedHome, "USERPROFILE="+isolatedHome,
+	)
 }
 
 func runCLI(t *testing.T, home, mockDir, dir string, args ...string) cliResult {
@@ -96,8 +149,18 @@ func installForbiddenRuntimeMocks(t *testing.T) (dir, marker string) {
 	t.Helper()
 	dir = t.TempDir()
 	marker = filepath.Join(dir, "invoked")
+	names := []string{"rex", "tmux", "acp-mcp-call", "t3"}
+	if runtime.GOOS == "windows" {
+		for _, name := range names {
+			body := fmt.Sprintf("@echo off\r\necho invoked>>\"%s\"\r\nexit /b 99\r\n", marker)
+			if err := os.WriteFile(filepath.Join(dir, name+".cmd"), []byte(body), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir, marker
+	}
 	body := fmt.Sprintf("#!/bin/sh\nprintf 'invoked\\n' >> %q\nexit 99\n", marker)
-	for _, name := range []string{"rex", "tmux", "acp-mcp-call"} {
+	for _, name := range names {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -203,6 +266,7 @@ func TestCLIEndToEndBoardCommands(t *testing.T) {
 
 	post := runCLI(t, home, mockDir, project, "post", "--run", runID, "--from", "coordinator", "--to", "all", "--tag", "note", "--json", "--", "--help")
 	var postResp struct {
+		Seq  int64 `json:"seq"`
 		Post struct {
 			Seq  int64  `json:"seq"`
 			Body string `json:"body"`
@@ -210,12 +274,13 @@ func TestCLIEndToEndBoardCommands(t *testing.T) {
 		} `json:"post"`
 	}
 	mustJSON(t, post, &postResp)
-	if postResp.Post.Seq != 2 || postResp.Post.Body != "--help" || postResp.Post.Tag != "note" {
-		t.Fatalf("post = %+v", postResp.Post)
+	if postResp.Seq != postResp.Post.Seq || postResp.Post.Seq != 2 || postResp.Post.Body != "--help" || postResp.Post.Tag != "note" {
+		t.Fatalf("post = %+v", postResp)
 	}
 
 	broadcast := runCLI(t, home, mockDir, project, "broadcast", "--run", runID, "--from", "coordinator", "--to", "all", "--no-deliver", "--json", "Pinned CLI broadcast")
 	var broadcastResp struct {
+		Seq  int64 `json:"seq"`
 		Post struct {
 			Seq  int64  `json:"seq"`
 			Tag  string `json:"tag"`
@@ -225,8 +290,8 @@ func TestCLIEndToEndBoardCommands(t *testing.T) {
 		} `json:"post"`
 	}
 	mustJSON(t, broadcast, &broadcastResp)
-	if broadcastResp.Post.Seq != 3 || broadcastResp.Post.Tag != "broadcast" || !broadcastResp.Post.Meta.Sticky {
-		t.Fatalf("broadcast = %+v", broadcastResp.Post)
+	if broadcastResp.Seq != broadcastResp.Post.Seq || broadcastResp.Post.Seq != 3 || broadcastResp.Post.Tag != "broadcast" || !broadcastResp.Post.Meta.Sticky {
+		t.Fatalf("broadcast = %+v", broadcastResp)
 	}
 
 	read := runCLI(t, home, mockDir, project, "read", "--run", runID, "--tail", "3", "--json")
@@ -361,6 +426,25 @@ func TestCLIHelpVersionAndErrors(t *testing.T) {
 	if help.code != 0 || !strings.Contains(help.stdout, "swarmctl post") {
 		t.Fatalf("post help = %+v", help)
 	}
+	readHelp := runCLI(t, home, mockDir, project, "read", "--help")
+	if readHelp.code != 0 || !strings.Contains(readHelp.stdout, "seq > N") {
+		t.Fatalf("read help missing exclusive seq semantics: %+v", readHelp)
+	}
+	digestHelp := runCLI(t, home, mockDir, project, "digest", "--help")
+	if digestHelp.code != 0 || !strings.Contains(digestHelp.stdout, "seq > N") {
+		t.Fatalf("digest help missing exclusive seq semantics: %+v", digestHelp)
+	}
+	envJSON := runCLI(t, home, mockDir, project, "env", "--json")
+	var envInfo struct {
+		SwarmctlPath string `json:"swarmctl_path"`
+		T3           struct {
+			PushChannel string `json:"push_channel"`
+		} `json:"t3"`
+	}
+	mustJSON(t, envJSON, &envInfo)
+	if envInfo.SwarmctlPath == "" || envInfo.T3.PushChannel == "" {
+		t.Fatalf("env --json missing swarmctl_path/push_channel: %+v", envInfo)
+	}
 	unknown := runCLI(t, home, mockDir, project, "does-not-exist")
 	if unknown.code != 2 {
 		t.Fatalf("unknown command code = %d, want 2", unknown.code)
@@ -427,5 +511,172 @@ func TestCLIStopDoesNotKillUnrelatedReusedPID(t *testing.T) {
 	}
 	if server.VerifySwarmctlProcess(sleepPID, initResp.RunID, "") {
 		t.Fatalf("sleep process unexpectedly verified as swarmctl serve")
+	}
+}
+
+func runCLIEnv(t *testing.T, home, mockDir, dir string, extraEnv []string, args ...string) cliResult {
+	t.Helper()
+	cmdArgs := append([]string{"-test.run=^TestCLIHelperProcess$", "--"}, args...)
+	cmd := exec.Command(os.Args[0], cmdArgs...)
+	cmd.Dir = dir
+	cmd.Env = append(isolatedCLIEnv(home, mockDir), extraEnv...)
+	var stdout, stderr strings.Builder
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	result := cliResult{stdout: stdout.String(), stderr: stderr.String()}
+	if err == nil {
+		result.code = 0
+		return result
+	}
+	if exitErr, ok := err.(*exec.ExitError); ok {
+		result.code = exitErr.ExitCode()
+		return result
+	}
+	t.Fatalf("run swarmctl %v: %v", args, err)
+	return result
+}
+
+func TestCLIDirectT3PushUsesEnvThreadFallback(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell test fixture")
+	}
+	home := t.TempDir()
+	project := t.TempDir()
+	mockDir := t.TempDir()
+	mockT3 := `#!/bin/sh
+cat > /dev/null
+printf '%s' '{"ok":true}'
+`
+	if err := os.WriteFile(filepath.Join(mockDir, "t3"), []byte(mockT3), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// init WITHOUT T3CODE_THREAD_ID so plan.CoordThreadID stays empty and the
+	// env-fallback path is genuinely exercised at post time.
+	init := runCLI(t, home, mockDir, project, "init", "--project", project, "--title", "T3 CLI Test", "--runtime", "t3", "--json")
+	var initResp struct {
+		RunID  string `json:"run_id"`
+		RunDir string `json:"run_dir"`
+	}
+	mustJSON(t, init, &initResp)
+
+	planPath := filepath.Join(initResp.RunDir, "plan.json")
+	readPlanCoord := func() string {
+		t.Helper()
+		data, err := os.ReadFile(planPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var plan struct {
+			CoordThreadID string `json:"coord_thread_id"`
+		}
+		if err := json.Unmarshal(data, &plan); err != nil {
+			t.Fatal(err)
+		}
+		return plan.CoordThreadID
+	}
+	if got := readPlanCoord(); got != "" {
+		t.Fatalf("plan.CoordThreadID = %q, want empty after envless init", got)
+	}
+	writePlanCoord := func(coord string) {
+		t.Helper()
+		data, err := os.ReadFile(planPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var plan map[string]any
+		if err := json.Unmarshal(data, &plan); err != nil {
+			t.Fatal(err)
+		}
+		plan["coord_thread_id"] = coord
+		out, err := json.Marshal(plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(planPath, append(out, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	broadcast := func() cliResult {
+		t.Helper()
+		return runCLIEnv(t, home, mockDir, project, []string{"T3CODE_THREAD_ID=thread-env-1"},
+			"broadcast", "--run", initResp.RunID, "--json", "direction from human")
+	}
+	parseDelivery := func(res cliResult) (mode, status string, targets []string) {
+		t.Helper()
+		if res.code != 0 {
+			t.Fatalf("broadcast exited %d: %s %s", res.code, res.stdout, res.stderr)
+		}
+		var resp struct {
+			Delivery struct {
+				Mode    string   `json:"mode"`
+				Status  string   `json:"status"`
+				Targets []string `json:"targets"`
+			} `json:"delivery"`
+		}
+		mustJSON(t, res, &resp)
+		return resp.Delivery.Mode, resp.Delivery.Status, resp.Delivery.Targets
+	}
+
+	t.Run("env fallback when plan coord empty", func(t *testing.T) {
+		writePlanCoord("")
+		mode, status, targets := parseDelivery(broadcast())
+		if mode != "t3_push" {
+			t.Fatalf("delivery mode = %q, want t3_push", mode)
+		}
+		if status != "delivered" {
+			t.Fatalf("delivery status = %q, want delivered", status)
+		}
+		if len(targets) != 1 || targets[0] != "thread-env-1" {
+			t.Fatalf("delivery targets = %v, want [thread-env-1]", targets)
+		}
+	})
+
+	t.Run("plan coord overrides env", func(t *testing.T) {
+		writePlanCoord("thread-plan-1")
+		mode, status, targets := parseDelivery(broadcast())
+		if mode != "t3_push" || status != "delivered" {
+			t.Fatalf("delivery = %q/%q, want t3_push/delivered", mode, status)
+		}
+		if len(targets) != 1 || targets[0] != "thread-plan-1" {
+			t.Fatalf("delivery targets = %v, want [thread-plan-1]", targets)
+		}
+	})
+
+	t.Run("invalid plan coord does not fall back to env", func(t *testing.T) {
+		writePlanCoord("-bad-flag")
+		mode, _, targets := parseDelivery(broadcast())
+		if mode != "board_only" {
+			t.Fatalf("delivery mode = %q, want board_only (no env fallback for invalid plan coord)", mode)
+		}
+		if len(targets) != 0 {
+			t.Fatalf("targets = %v, want none", targets)
+		}
+	})
+}
+
+func TestCLIPostRejectsInvalidToTargets(t *testing.T) {
+	home := t.TempDir()
+	mockDir, _ := installForbiddenRuntimeMocks(t)
+	project := t.TempDir()
+
+	init := runCLI(t, home, mockDir, project, "init", "--project", project, "--title", "CLI To Test", "--runtime", "standalone", "--json")
+	var initResp struct {
+		RunID string `json:"run_id"`
+	}
+	mustJSON(t, init, &initResp)
+
+	for _, bad := range []string{"@", "@@coordinator", "impl-1,", "   "} {
+		res := runCLI(t, home, mockDir, project, "post", "--run", initResp.RunID, "--to", bad, "--json", "hello")
+		if res.code == 0 {
+			t.Fatalf("post --to %q exited zero; stdout=%s", bad, res.stdout)
+		}
+	}
+	// valid target still works and proves the run is functional
+	res := runCLI(t, home, mockDir, project, "post", "--run", initResp.RunID, "--to", "@coordinator", "--json", "hello")
+	if res.code != 0 {
+		t.Fatalf("valid post failed: %d %s %s", res.code, res.stdout, res.stderr)
 	}
 }

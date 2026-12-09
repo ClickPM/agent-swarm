@@ -377,3 +377,84 @@ func TestServerJSONPermissions(t *testing.T) {
 		t.Fatalf("server.json permissions = %04o, want 0600 (path %s)", got, filepath.Join(runDir, "server.json"))
 	}
 }
+
+func TestPostAndBroadcastTargetListForms(t *testing.T) {
+	srv, _ := newTestServer(t, "standalone")
+	do := func(path, body string, wantTo []string) {
+		t.Helper()
+		rec := doRequest(srv, http.MethodPost, path, srv.Token(), "127.0.0.1:43123", "", body)
+		if rec.Code != 200 {
+			t.Fatalf("%s status = %d: %s", path, rec.Code, rec.Body.String())
+		}
+		var resp struct {
+			Seq  int64 `json:"seq"`
+			Post struct {
+				Seq int64    `json:"seq"`
+				To  []string `json:"to"`
+			} `json:"post"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.Seq != resp.Post.Seq || resp.Seq == 0 {
+			t.Fatalf("top-level seq %d does not match post seq %d", resp.Seq, resp.Post.Seq)
+		}
+		if strings.Join(resp.Post.To, ",") != strings.Join(wantTo, ",") {
+			t.Fatalf("%s to = %v, want %v (body %s)", path, resp.Post.To, wantTo, body)
+		}
+	}
+
+	boardLen := func() int {
+		data, err := os.ReadFile(srv.runDir + "/board.jsonl")
+		if os.IsNotExist(err) {
+			return 0
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(strings.Split(strings.TrimSpace(string(data)), "\n"))
+	}
+
+	for _, path := range []string{"/api/post", "/api/broadcast"} {
+		base := `{"from":"human","no_deliver":true,"body":"hello",`
+		do(path, strings.Replace(base, `"body"`, `"tag":"note","body"`, 1)+`"to":"@coordinator"}`, []string{"coordinator"})
+		do(path, base+`"to":" @impl-1 , @impl-2 , impl-1 "}`, []string{"impl-1", "impl-2"})
+		// every default-to-all form
+		do(path, base+`"to":""}`, []string{"all"})
+		do(path, base+`"to":[]}`, []string{"all"})
+		do(path, base+`"to":["@coordinator","impl-1"]}`, []string{"coordinator", "impl-1"})
+		do(path, base+`"to":null}`, []string{"all"})
+		do(path, `{"from":"human","no_deliver":true,"body":"hello"}`, []string{"all"})
+
+		// every rejection form: 400 and nothing appended to the board
+		rejects := []string{
+			`"to":123}`,
+			`"to":[null]}`,
+			`"to":["coordinator",null]}`,
+			`"to":[123]}`,
+			`"to":[true]}`,
+			`"to":[{}]}`,
+			`"to":[""]}`,
+			`"to":["   "]}`,
+			`"to":["@"]}`,
+			`"to":["@@coordinator"]}`,
+			`"to":"@@coordinator"}`,
+			`"to":"@"}`,
+			`"to":"   "}`,
+			`"to":"impl-1,"}`,
+			`"to":["impl-1,"]}`,
+			`"to":["bad target"]}`,
+			`"to":["-flag"]}`,
+		}
+		for _, form := range rejects {
+			before := boardLen()
+			bad := doRequest(srv, http.MethodPost, path, srv.Token(), "127.0.0.1:43123", "", base+form)
+			if bad.Code != 400 {
+				t.Fatalf("%s %s status = %d, want 400: %s", path, form, bad.Code, bad.Body.String())
+			}
+			if after := boardLen(); after != before {
+				t.Fatalf("%s %s appended a post despite 400 (board len %d -> %d)", path, form, before, after)
+			}
+		}
+	}
+}

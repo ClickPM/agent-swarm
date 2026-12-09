@@ -4,11 +4,35 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
+func hideT3CLI(t *testing.T) {
+	t.Helper()
+	t.Setenv("SWARM_T3_CLI", "")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
+	parts := filepath.SplitList(os.Getenv("PATH"))
+	kept := make([]string, 0, len(parts))
+	for _, dir := range parts {
+		hasT3 := false
+		for _, name := range []string{"t3", "t3.exe", "t3.cmd", "t3.bat"} {
+			if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+				hasT3 = true
+				break
+			}
+		}
+		if !hasT3 {
+			kept = append(kept, dir)
+		}
+	}
+	t.Setenv("PATH", strings.Join(kept, string(os.PathListSeparator)))
+}
+
 func clearRuntimeEnv(t *testing.T) {
 	t.Helper()
+	hideT3CLI(t)
 	for _, key := range []string{
 		"T3CODE_THREAD_ID", "T3_ACP_MCP_NODE", "T3_ACP_MCP_CALL", "T3_ACP_MCP_ENTRYPOINT", "T3_ACP_MCP_ENDPOINT", "T3_ACP_MCP_AUTHORIZATION", "DSH_HOME", "SWARM_DSH_PROFILE",
 		"REX_BLOCK", "REX_SESSION", "TMUX", "TMUX_PANE",
@@ -142,8 +166,14 @@ func TestDshProfileSelectionAndDetectGating(t *testing.T) {
 	}
 
 	binDir := t.TempDir()
-	dshPath := filepath.Join(binDir, "dsh")
-	if err := os.WriteFile(dshPath, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+	dshName := "dsh"
+	dshBody := "#!/bin/sh\nexit 0\n"
+	if runtime.GOOS == "windows" {
+		dshName = "dsh.bat"
+		dshBody = "@echo off\r\nexit /b 0\r\n"
+	}
+	dshPath := filepath.Join(binDir, dshName)
+	if err := os.WriteFile(dshPath, []byte(dshBody), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -180,5 +210,243 @@ func TestDshProfileSelectionAndDetectGating(t *testing.T) {
 	}
 	if len(info.DshProfiles) != 4 {
 		t.Fatalf("DshProfiles = %+v", info.DshProfiles)
+	}
+}
+
+func writeFakeT3(t *testing.T, dir string) string {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "t3")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestSwarmctlPathDetectedAsAbsolute(t *testing.T) {
+	clearRuntimeEnv(t)
+	info, err := Detect("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.SwarmctlPath == "" || !filepath.IsAbs(info.SwarmctlPath) {
+		t.Fatalf("SwarmctlPath = %q, want non-empty absolute path", info.SwarmctlPath)
+	}
+}
+
+func TestFindT3CLIPrecedence(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fixture")
+	}
+	clearRuntimeEnv(t)
+	overrideDir := t.TempDir()
+	pathDir := t.TempDir()
+	home := t.TempDir()
+	override := writeFakeT3(t, overrideDir)
+	pathCLI := writeFakeT3(t, pathDir)
+	homeCLI := writeFakeT3(t, filepath.Join(home, ".local", "bin"))
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", pathDir)
+
+	t.Setenv("SWARM_T3_CLI", override)
+	if got := FindT3CLI(); got != override {
+		t.Fatalf("SWARM_T3_CLI precedence: got %q want %q", got, override)
+	}
+	t.Setenv("SWARM_T3_CLI", "")
+	if got := FindT3CLI(); got != pathCLI {
+		t.Fatalf("PATH precedence: got %q want %q", got, pathCLI)
+	}
+	t.Setenv("PATH", t.TempDir())
+	if got := FindT3CLI(); got != homeCLI {
+		t.Fatalf("home fallback: got %q want %q", got, homeCLI)
+	}
+	if err := os.Chmod(homeCLI, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := FindT3CLI(); got != "" {
+		t.Fatalf("non-executable home fallback accepted: %q", got)
+	}
+}
+
+func TestT3PushChannelPriorityAndThreadRequirement(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fixture")
+	}
+	clearRuntimeEnv(t)
+	fake := writeFakeT3(t, t.TempDir())
+	t.Setenv("SWARM_T3_CLI", fake)
+
+	if got := T3PushChannel(""); got != "none" {
+		t.Fatalf("push channel without thread = %q, want none", got)
+	}
+	if CanT3Push("") {
+		t.Fatal("CanT3Push true without thread id")
+	}
+	info, err := Detect("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.T3.PushChannel != "none" || info.T3.CanPush {
+		t.Fatalf("Detect without thread: %+v", info.T3)
+	}
+
+	t.Setenv("T3CODE_THREAD_ID", "thread-1")
+	if got := T3PushChannel(""); got != "t3-cli" {
+		t.Fatalf("cli push channel = %q", got)
+	}
+	if !CanT3Push("") {
+		t.Fatal("CanT3Push false with t3 cli")
+	}
+	t.Setenv("T3_ACP_MCP_ENDPOINT", "https://mcp.example.invalid")
+	t.Setenv("T3_ACP_MCP_AUTHORIZATION", "Bearer test")
+	t.Setenv("T3_ACP_MCP_CALL", "/bin/cat")
+	if got := T3PushChannel(""); got != "acp-call" {
+		t.Fatalf("acp-call priority = %q", got)
+	}
+	t.Setenv("T3_ACP_MCP_NODE", "/bin/cat")
+	if got := T3PushChannel(""); got != "acp-node" {
+		t.Fatalf("acp-node priority = %q", got)
+	}
+	info, err = Detect("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.T3.PushChannel != "acp-node" || !info.T3.CanPush || info.T3.T3CLI != fake {
+		t.Fatalf("Detect push fields = %+v, cli %q", info.T3, fake)
+	}
+}
+
+func TestValidateThreadID(t *testing.T) {
+	for _, id := range []string{"thread-1", "abc_DEF.01:x%20", strings.Repeat("a", 256)} {
+		if err := ValidateThreadID(id); err != nil {
+			t.Errorf("ValidateThreadID(%q) = %v, want nil", id, err)
+		}
+	}
+	for _, id := range []string{"", "  ", "-lead", strings.Repeat("a", 257), "a b", "a/b", "héllo", "a\x01b"} {
+		if err := ValidateThreadID(id); err == nil {
+			t.Errorf("ValidateThreadID(%q) accepted", id)
+		}
+	}
+}
+
+func TestResolveCoordThreadID(t *testing.T) {
+	t.Setenv("T3CODE_THREAD_ID", "env-thread")
+	if got := ResolveCoordThreadID("explicit"); got != "explicit" {
+		t.Fatalf("explicit = %q", got)
+	}
+	if got := ResolveCoordThreadID(""); got != "env-thread" {
+		t.Fatalf("env fallback = %q", got)
+	}
+}
+
+func TestT3PushChannelForThreadValidation(t *testing.T) {
+	clearRuntimeEnv(t)
+	t.Setenv("T3_ACP_MCP_ENDPOINT", "https://mcp.example.invalid")
+	t.Setenv("T3_ACP_MCP_AUTHORIZATION", "Bearer test")
+	t.Setenv("T3_ACP_MCP_CALL", "/bin/echo")
+	if got := T3PushChannelForThread("bad id"); got != "none" {
+		t.Fatalf("invalid thread channel = %q", got)
+	}
+	if got := T3PushChannelForThread("-lead"); got != "none" {
+		t.Fatalf("leading-dash thread channel = %q", got)
+	}
+	if got := T3PushChannelForThread(""); got != "none" {
+		t.Fatalf("empty thread channel = %q", got)
+	}
+	if got := T3PushChannelForThread("valid-thread"); got != "acp-call" {
+		t.Fatalf("valid thread channel = %q", got)
+	}
+	// T3PushChannel applies env fallback and rejects invalid ids
+	t.Setenv("T3CODE_THREAD_ID", "-bad-env-thread")
+	if CanT3Push("") {
+		t.Fatal("CanT3Push accepted leading-dash env thread id")
+	}
+	t.Setenv("T3CODE_THREAD_ID", "good-env-thread")
+	if !CanT3Push("") {
+		t.Fatal("CanT3Push rejected valid env thread id")
+	}
+}
+
+func TestFindT3CLIWindowsPrecedence(t *testing.T) {
+	isExec := func(string) bool { return true }
+	noLookPath := func(string) (string, error) { return "", os.ErrNotExist }
+
+	// native t3.exe on PATH beats everything else
+	got := findT3CLI("windows", "", `C:\Users\u`, func(name string) (string, error) {
+		if name == "t3.exe" {
+			return `C:\bin\t3.exe`, nil
+		}
+		if name == "t3" {
+			return `C:\bin\t3.cmd`, nil
+		}
+		return "", os.ErrNotExist
+	}, isExec)
+	if got != `C:\bin\t3.exe` {
+		t.Fatalf("windows PATH t3.exe precedence = %q", got)
+	}
+
+	// ~/.local/bin/t3.exe beats t3.cmd on PATH
+	got = findT3CLI("windows", "", `C:\Users\u`, func(name string) (string, error) {
+		if name == "t3" {
+			return `C:\bin\t3.cmd`, nil
+		}
+		return "", os.ErrNotExist
+	}, isExec)
+	if got != filepath.Join(`C:\Users\u`, ".local", "bin", "t3.exe") {
+		t.Fatalf("windows ~/.local/bin t3.exe precedence = %q", got)
+	}
+
+	// fall back to t3.cmd on PATH, then ~/.local/bin/t3.cmd
+	got = findT3CLI("windows", "", `C:\Users\u`, func(name string) (string, error) {
+		if name == "t3" {
+			return `C:\bin\t3.cmd`, nil
+		}
+		return "", os.ErrNotExist
+	}, func(path string) bool { return false })
+	if got != `C:\bin\t3.cmd` {
+		t.Fatalf("windows PATH t3.cmd fallback = %q", got)
+	}
+	got = findT3CLI("windows", "", `C:\Users\u`, noLookPath, func(path string) bool {
+		return strings.HasSuffix(strings.ToLower(path), "t3.cmd")
+	})
+	if got != filepath.Join(`C:\Users\u`, ".local", "bin", "t3.cmd") {
+		t.Fatalf("windows ~/.local/bin t3.cmd fallback = %q", got)
+	}
+
+	// bare-name override tries .exe first
+	got = findT3CLI("windows", "myt3", "", func(name string) (string, error) {
+		if name == "myt3.exe" {
+			return `C:\bin\myt3.exe`, nil
+		}
+		return "", os.ErrNotExist
+	}, isExec)
+	if got != `C:\bin\myt3.exe` {
+		t.Fatalf("windows override .exe probe = %q", got)
+	}
+
+	// unix precedence unchanged: PATH then ~/.local/bin/t3
+	got = findT3CLI("linux", "", "/home/u", noLookPath, func(path string) bool { return path == "/home/u/.local/bin/t3" })
+	if got != "/home/u/.local/bin/t3" {
+		t.Fatalf("linux fallback = %q", got)
+	}
+}
+
+func TestT3PushChannelWindowsBatchMetachars(t *testing.T) {
+	// pure logic check: a batch-path cli with cmd-meta thread ids yields none
+	if !IsWindowsBatchPath(`C:\bin\t3.CMD`) || !IsWindowsBatchPath("t3.bat") {
+		t.Fatal("IsWindowsBatchPath broken")
+	}
+	if IsWindowsBatchPath(`C:\bin\t3.exe`) {
+		t.Fatal("t3.exe misclassified as batch")
+	}
+	for _, s := range []string{"a%b", "a b", "a&b"} {
+		if !HasCmdMeta(s) {
+			t.Errorf("HasCmdMeta(%q) = false", s)
+		}
+	}
+	if HasCmdMeta("plain-thread.1") {
+		t.Error("HasCmdMeta false positive")
 	}
 }

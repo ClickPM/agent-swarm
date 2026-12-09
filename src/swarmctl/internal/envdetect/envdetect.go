@@ -1,6 +1,7 @@
 package envdetect
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -16,6 +17,8 @@ type T3Info struct {
 	AcpNode       string `json:"acp_node"`
 	AcpEntrypoint string `json:"acp_entrypoint"`
 	CanPush       bool   `json:"can_push"`
+	T3CLI         string `json:"t3_cli"`
+	PushChannel   string `json:"push_channel"`
 }
 
 type RexInfo struct {
@@ -32,6 +35,7 @@ type TmuxInfo struct {
 
 type EnvInfo struct {
 	Runtime             string   `json:"runtime"`
+	SwarmctlPath        string   `json:"swarmctl_path"`
 	OS                  string   `json:"os"`
 	Arch                string   `json:"arch"`
 	T3                  T3Info   `json:"t3"`
@@ -42,15 +46,174 @@ type EnvInfo struct {
 	RecommendedTemplate string   `json:"recommended_template"`
 }
 
-// CanT3Push reports whether a complete T3 MCP push channel is configured.
-func CanT3Push(threadID string) bool {
-	if threadID == "" {
-		threadID = os.Getenv("T3CODE_THREAD_ID")
+// SwarmctlPath resolves the currently running swarmctl binary path.
+func SwarmctlPath() string {
+	p, err := os.Executable()
+	if err != nil || p == "" {
+		return ""
 	}
-	if threadID == "" || os.Getenv("T3_ACP_MCP_ENDPOINT") == "" || os.Getenv("T3_ACP_MCP_AUTHORIZATION") == "" {
+	if resolved, err := filepath.EvalSymlinks(p); err == nil && resolved != "" {
+		p = resolved
+	}
+	if abs, err := filepath.Abs(p); err == nil && abs != "" {
+		p = abs
+	}
+	return p
+}
+
+func isExecutableFile(path string) bool {
+	st, err := os.Stat(path)
+	if err != nil || st.IsDir() {
 		return false
 	}
-	return os.Getenv("T3_ACP_MCP_NODE") != "" || os.Getenv("T3_ACP_MCP_CALL") != ""
+	if runtime.GOOS != "windows" && st.Mode().Perm()&0o111 == 0 {
+		return false
+	}
+	return true
+}
+
+// ValidateThreadID validates a T3 thread id for safe CLI/MCP usage.
+func ValidateThreadID(id string) error {
+	if strings.TrimSpace(id) == "" {
+		return errors.New("empty thread id")
+	}
+	if len(id) > 256 {
+		return fmt.Errorf("thread id length %d exceeds maximum 256", len(id))
+	}
+	if id[0] == '-' {
+		return fmt.Errorf("thread id %q must not start with '-'", id)
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+			continue
+		}
+		switch c {
+		case '-', '_', '.', ':', '%':
+			continue
+		}
+		return fmt.Errorf("thread id %q contains disallowed character %q", id, string(c))
+	}
+	return nil
+}
+
+// HasCmdMeta reports whether s contains characters significant to cmd.exe batch parsing.
+func HasCmdMeta(s string) bool {
+	return strings.ContainsAny(s, "%^&|<>\"()! \t\r\n")
+}
+
+// IsWindowsBatchPath reports whether path ends in .cmd or .bat (case-insensitive).
+func IsWindowsBatchPath(path string) bool {
+	lower := strings.ToLower(path)
+	return strings.HasSuffix(lower, ".cmd") || strings.HasSuffix(lower, ".bat")
+}
+
+// ResolveCoordThreadID returns the explicit coord thread id or the T3CODE_THREAD_ID fallback.
+func ResolveCoordThreadID(explicit string) string {
+	if explicit != "" {
+		return explicit
+	}
+	return os.Getenv("T3CODE_THREAD_ID")
+}
+
+func findT3CLI(goos, override, home string, lookPath func(string) (string, error), isExec func(string) bool) string {
+	if v := strings.TrimSpace(override); v != "" {
+		if filepath.IsAbs(v) || strings.ContainsAny(v, `/\`) {
+			if isExec(v) {
+				return v
+			}
+		} else if goos == "windows" && !strings.Contains(filepath.Base(v), ".") {
+			if p, err := lookPath(v + ".exe"); err == nil && p != "" {
+				return p
+			}
+			if p, err := lookPath(v); err == nil && p != "" {
+				return p
+			}
+		} else if p, err := lookPath(v); err == nil && p != "" {
+			return p
+		}
+	}
+	binDir := ""
+	if home != "" {
+		binDir = filepath.Join(home, ".local", "bin")
+	}
+	if goos == "windows" {
+		if p, err := lookPath("t3.exe"); err == nil && p != "" {
+			return p
+		}
+		if binDir != "" && isExec(filepath.Join(binDir, "t3.exe")) {
+			return filepath.Join(binDir, "t3.exe")
+		}
+		if p, err := lookPath("t3"); err == nil && p != "" {
+			return p
+		}
+		if binDir != "" {
+			for _, name := range []string{"t3.cmd", "t3.bat", "t3"} {
+				c := filepath.Join(binDir, name)
+				if isExec(c) {
+					return c
+				}
+			}
+		}
+		return ""
+	}
+	if p, err := lookPath("t3"); err == nil && p != "" {
+		return p
+	}
+	if binDir != "" && isExec(filepath.Join(binDir, "t3")) {
+		return filepath.Join(binDir, "t3")
+	}
+	return ""
+}
+
+// FindT3CLI resolves the t3 CLI using SWARM_T3_CLI, PATH, then ~/.local/bin.
+func FindT3CLI() string {
+	home := os.Getenv("HOME")
+	if home == "" {
+		if h, err := os.UserHomeDir(); err == nil {
+			home = h
+		}
+	}
+	return findT3CLI(runtime.GOOS, os.Getenv("SWARM_T3_CLI"), home, exec.LookPath, isExecutableFile)
+}
+
+// T3PushChannelForThread identifies the highest-priority configured T3 push
+// channel for an explicit thread id.
+func T3PushChannelForThread(threadID string) string {
+	if err := ValidateThreadID(threadID); err != nil {
+		return "none"
+	}
+	if os.Getenv("T3_ACP_MCP_ENDPOINT") != "" && os.Getenv("T3_ACP_MCP_AUTHORIZATION") != "" {
+		if os.Getenv("T3_ACP_MCP_NODE") != "" {
+			return "acp-node"
+		}
+		if os.Getenv("T3_ACP_MCP_CALL") != "" {
+			return "acp-call"
+		}
+	}
+	if cli := FindT3CLI(); cli != "" {
+		if runtime.GOOS == "windows" && IsWindowsBatchPath(cli) && HasCmdMeta(threadID) {
+			return "none"
+		}
+		return "t3-cli"
+	}
+	return "none"
+}
+
+// CanT3PushForThread reports whether any complete T3 push channel is configured
+// for an explicit thread id.
+func CanT3PushForThread(threadID string) bool {
+	return T3PushChannelForThread(threadID) != "none"
+}
+
+// T3PushChannel identifies the highest-priority configured T3 push channel.
+func T3PushChannel(threadID string) string {
+	return T3PushChannelForThread(ResolveCoordThreadID(threadID))
+}
+
+// CanT3Push reports whether any complete T3 push channel is configured.
+func CanT3Push(threadID string) bool {
+	return T3PushChannel(threadID) != "none"
 }
 
 // DshProfilesDir returns the dsh profiles directory.
@@ -148,15 +311,19 @@ func Detect(force string) (EnvInfo, error) {
 
 	rexPath, _ := exec.LookPath("rex")
 
+	pushChannel := T3PushChannel(t3Thread)
 	info := EnvInfo{
-		OS:   runtime.GOOS,
-		Arch: runtime.GOARCH,
+		OS:           runtime.GOOS,
+		Arch:         runtime.GOARCH,
+		SwarmctlPath: SwarmctlPath(),
 		T3: T3Info{
 			Detected:      t3Thread != "" || acpNode != "" || acpCall != "",
 			ThreadID:      t3Thread,
 			AcpNode:       firstNonEmpty(acpNode, acpCall),
 			AcpEntrypoint: acpEntry,
-			CanPush:       CanT3Push(t3Thread),
+			CanPush:       pushChannel != "none",
+			T3CLI:         FindT3CLI(),
+			PushChannel:   pushChannel,
 		},
 		Rex: RexInfo{
 			Detected:  rexBlock != "",

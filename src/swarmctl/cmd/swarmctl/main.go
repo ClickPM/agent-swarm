@@ -85,6 +85,17 @@ func boolFlag(flags map[string]string, name string) bool {
 	return ok && v != "false"
 }
 
+func splitCSV(s string) []string {
+	out := []string{}
+	for _, part := range strings.Split(s, ",") {
+		part = strings.TrimSpace(part)
+		if part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
 // flagFirst returns the first non-empty value among alias flag names.
 func flagFirst(flags map[string]string, names ...string) string {
 	for _, n := range names {
@@ -160,16 +171,16 @@ var cmdHelps = map[string]string{
 	"roster list":            "swarmctl roster list --run ID [--role-group G] [--status S] [--json]",
 	"post":                   "swarmctl post --run ID --from M [--to A,B] [--tag T] [--channel C] [--body-file F] [--sticky] [--no-deliver] [--json] [MSG]",
 	"broadcast":              "swarmctl broadcast --run ID --from M [--to all|coordinator|@role] [--body-file F] [--no-deliver] [--json] [MSG]",
-	"read":                   "swarmctl read --run ID [--since N] [--to M] [--from M] [--tag T] [--channel C] [--tail N] [--json]",
-	"digest":                 "swarmctl digest --run ID --for M [--since N] [--max-chars 6000] [--json]",
+	"read":                   "swarmctl read --run ID [--since N] [--to M] [--from M] [--tag T] [--channel C] [--tail N] [--json]\n  --since N returns posts with seq > N (exclusive of N)",
+	"digest":                 "swarmctl digest --run ID --for M [--since N] [--max-chars 6000] [--json]\n  --since N includes posts with seq > N (exclusive of N)",
 	"rex-layout":             "swarmctl rex-layout --run ID [--coord-block B] [--ratio 45] [--json]",
-	"rex-spawn":              "swarmctl rex-spawn --run ID --id M --role-group G --agent CLI [--model M] [--cwd DIR] [--brief-file F] [--dsh-profile P] [--json]",
-	"worker-wrap":            "swarmctl worker-wrap --run ID --id M --agent CLI [--model M] [--brief-file F] [--dsh-profile P] [-- ...]",
+	"rex-spawn":              "swarmctl rex-spawn --run ID --id M --role-group G --agent CLI [--model M] [--cwd DIR] [--brief-file F] [--dsh-profile P] [--scrub-env] [--keep-env A,B] [--json]",
+	"worker-wrap":            "swarmctl worker-wrap --run ID --id M --agent CLI [--model M] [--brief-file F] [--dsh-profile P] [--scrub-env] [--keep-env A,B] [-- ...]",
 	"worktree":               "swarmctl worktree create|list|landing-check|remove (see worktree <sub> --help)",
 	"worktree create":        "swarmctl worktree create --run ID --member|--id M [--base REF] [--branch B] [--json]",
 	"worktree list":          "swarmctl worktree list --run ID [--json]",
 	"worktree landing-check": "swarmctl worktree landing-check --run ID [--member|--id M] [--base REF] [--strict] [--json]",
-	"worktree remove":        "swarmctl worktree remove --run ID --member|--id M [--force] [--json]",
+	"worktree remove":        "swarmctl worktree remove --run ID --member|--id M [--force] [--keep-pane] [--json]",
 	"serve":                  "swarmctl serve --run ID [--port 0] [--detach] [--foreground] [--idle-timeout 2h] [--no-t3-push] [--json]\n  default: foreground; --detach spawns a background daemon",
 	"tui":                    "swarmctl tui --run ID",
 	"stop":                   "swarmctl stop --run ID [--close-rex-panes] [--json]",
@@ -277,7 +288,13 @@ func cmdEnv(args []string) {
 	}
 	out(boolFlag(flags, "json"), info, func() {
 		fmt.Printf("runtime: %s (%s/%s)\n", info.Runtime, info.OS, info.Arch)
+		if info.SwarmctlPath != "" {
+			fmt.Printf("swarmctl: %s\n", info.SwarmctlPath)
+		}
 		fmt.Printf("available CLIs: %s\n", strings.Join(info.AvailableCLIs, ", "))
+		if info.T3.Detected {
+			fmt.Printf("t3 push: %s\n", info.T3.PushChannel)
+		}
 		fmt.Printf("recommended template: %s\n", info.RecommendedTemplate)
 	})
 }
@@ -659,16 +676,18 @@ func or(a, b string) string {
 	return b
 }
 
-// decideT3Push determines whether direct in-process T3 push should happen:
-// runtime must be t3 AND (server.json says push enabled OR env has the channel).
-func decideT3Push(runDir, rt string) bool {
+// resolveDirectT3Push resolves the coordinator thread id once (plan value or
+// T3CODE_THREAD_ID fallback) and determines whether direct in-process T3 push
+// should happen.
+func resolveDirectT3Push(runDir, rt, planCoord string) (string, bool) {
 	if rt != "t3" {
-		return false
+		return planCoord, false
 	}
+	coord := envdetect.ResolveCoordThreadID(planCoord)
 	if si, err := store.LoadServerInfo(runDir); err == nil && !si.T3PushEnabled {
-		return false
+		return coord, false
 	}
-	return envdetect.CanT3Push(os.Getenv("T3CODE_THREAD_ID"))
+	return coord, envdetect.CanT3PushForThread(coord)
 }
 
 func cmdPost(args []string, broadcast bool) {
@@ -689,7 +708,7 @@ func cmdPost(args []string, broadcast bool) {
 	}
 	var to []string
 	if t := flags["to"]; t != "" {
-		to = strings.Split(t, ",")
+		to = []string{t}
 	}
 	tag := flags["tag"]
 	if broadcast {
@@ -705,7 +724,7 @@ func cmdPost(args []string, broadcast bool) {
 	if err != nil {
 		fatalf("%v", err)
 	}
-	result := map[string]any{"post": post}
+	result := map[string]any{"seq": post.Seq, "post": post}
 	if !boolFlag(flags, "no-deliver") {
 		plan, _ := store.LoadPlan(runDir)
 		rt, coord := "", ""
@@ -713,7 +732,7 @@ func cmdPost(args []string, broadcast bool) {
 			rt = plan.Runtime
 			coord = plan.CoordThreadID
 		}
-		t3push := decideT3Push(runDir, rt)
+		coord, t3push := resolveDirectT3Push(runDir, rt, coord)
 		ctx, cancel := context.WithTimeout(context.Background(), 16*time.Second)
 		delivery := router.DeliverViaDaemonOrDirect(ctx, runDir, post, rt, t3push, coord)
 		cancel()
@@ -823,7 +842,7 @@ func cmdRexLayout(args []string) {
 func cmdRexSpawn(args []string) {
 	_, flags, err := parseFlagsInterspersed(args, map[string]bool{
 		"run": true, "id": true, "role-group": true, "agent": true, "model": true,
-		"cwd": true, "brief-file": true, "dsh-profile": true,
+		"cwd": true, "brief-file": true, "dsh-profile": true, "keep-env": true,
 	})
 	if err != nil {
 		fatalf("%v", err)
@@ -836,6 +855,7 @@ func cmdRexSpawn(args []string) {
 		RunDir: runDir, ID: flags["id"], RoleGroup: flags["role-group"],
 		Agent: flags["agent"], Model: flags["model"], Cwd: flags["cwd"],
 		BriefFile: flags["brief-file"], DshProfile: flags["dsh-profile"],
+		ScrubEnv: boolFlag(flags, "scrub-env"), KeepEnv: splitCSV(flags["keep-env"]),
 	})
 	if err != nil {
 		fatalf("%v", err)
@@ -854,7 +874,7 @@ func cmdWorkerWrap(args []string) {
 		}
 	}
 	_, flags, err := parseFlagsInterspersed(mainArgs, map[string]bool{
-		"run": true, "id": true, "agent": true, "model": true, "brief-file": true, "dsh-profile": true,
+		"run": true, "id": true, "agent": true, "model": true, "brief-file": true, "dsh-profile": true, "keep-env": true,
 	})
 	if err != nil {
 		fatalf("%v", err)
@@ -863,6 +883,7 @@ func cmdWorkerWrap(args []string) {
 	code := router.WorkerWrap(router.WorkerWrapOpts{
 		RunDir: runDir, ID: flags["id"], Agent: flags["agent"],
 		Model: flags["model"], BriefFile: flags["brief-file"], DshProfile: flags["dsh-profile"], ExtraArgs: extra,
+		ScrubEnv: boolFlag(flags, "scrub-env"), KeepEnv: splitCSV(flags["keep-env"]),
 	})
 	os.Exit(code)
 }
@@ -925,7 +946,7 @@ func cmdWorktree(args []string) {
 			os.Exit(1)
 		}
 	case "remove":
-		if err := worktree.Remove(runDir, member, boolFlag(flags, "force")); err != nil {
+		if err := worktree.RemoveWithOpts(worktree.RemoveOpts{RunDir: runDir, MemberID: member, Force: boolFlag(flags, "force"), KeepPane: boolFlag(flags, "keep-pane")}); err != nil {
 			fatalf("%v", err)
 		}
 		out(jsonMode, map[string]any{"ok": true}, func() { fmt.Println("worktree removed") })
@@ -976,6 +997,9 @@ func cmdServe(args []string) {
 			fatalf("%v", derr)
 		}
 		rt = info.Runtime
+	}
+	if rt == "t3" {
+		coord = envdetect.ResolveCoordThreadID(coord)
 	}
 	opts := server.DaemonOpts{
 		RunDir: runDir, RunID: runID, Port: port, IdleTimeout: idle,

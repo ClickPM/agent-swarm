@@ -7,14 +7,17 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"agent-swarm/swarmctl/internal/envdetect"
 	"agent-swarm/swarmctl/internal/store"
 )
 
@@ -415,6 +418,9 @@ var EnsureDaemonFunc func(runDir, runID, runtime, coordThreadID string) (*store.
 // DeliverViaDaemonOrDirect posts to the shared daemon when available (starting
 // it for rex runtime), otherwise delivers directly in-process.
 func DeliverViaDaemonOrDirect(ctx context.Context, runDir string, post *store.Post, runtime string, t3push bool, coordThreadID string) DeliveryResult {
+	if runtime == "t3" && t3push && coordThreadID == "" {
+		coordThreadID = envdetect.ResolveCoordThreadID("")
+	}
 	var daemonErr error
 	if runtime == "rex" && EnsureDaemonFunc != nil {
 		if _, healthy := healthyServer(runDir); !healthy {
@@ -502,15 +508,21 @@ func healthyServer(runDir string) (*store.ServerInfo, bool) {
 // ---------- Rex layout ----------
 
 func selfBin() string {
-	p, err := os.Executable()
-	if err != nil {
-		return "swarmctl"
+	if p := envdetect.SwarmctlPath(); p != "" {
+		return p
 	}
-	return p
+	return "swarmctl"
 }
 
 func rexJSONEnvArgs() []string {
-	return []string{"--env", "SWARM_HOME=" + store.SwarmHome()}
+	args := []string{"--env", "SWARM_HOME=" + store.SwarmHome()}
+	if bin := envdetect.SwarmctlPath(); bin != "" {
+		args = append(args, "--env", "SWARMCTL="+bin)
+		if pathEntry := prependedPathEntry(os.Environ(), bin, runtime.GOOS); pathEntry != "" {
+			args = append(args, "--env", pathEntry)
+		}
+	}
+	return args
 }
 
 type rexSplitResult struct {
@@ -532,6 +544,137 @@ func runRexJSON(args ...string) (*rexSplitResult, error) {
 		return nil, fmt.Errorf("parse rex json: %w (out: %s)", err, strings.TrimSpace(out.String()))
 	}
 	return &res, nil
+}
+
+// RexBlockMeta captures live metadata for one rex block.
+type RexBlockMeta struct {
+	BlockID  string
+	WindowID string
+	Label    string
+	Title    string
+	CWDs     []string
+}
+
+// RexInspectBlock queries live Rex block metadata via `rex block inspect` and
+// best-effort `rex block call` (`process`, `pwd`, `title`).
+func RexInspectBlock(blockID string) (RexBlockMeta, bool) {
+	if err := validateRexID(blockID); err != nil {
+		return RexBlockMeta{}, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "rex", "block", "inspect", blockID, "--json").Output()
+	if err != nil {
+		return RexBlockMeta{}, false
+	}
+	var raw struct {
+		Block struct {
+			BlockID  string `json:"block_id"`
+			WindowID string `json:"window_id"`
+			Label    string `json:"label"`
+		} `json:"block"`
+		BlockID  string `json:"block_id"`
+		WindowID string `json:"window_id"`
+		Label    string `json:"label"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(out), &raw); err != nil {
+		return RexBlockMeta{}, false
+	}
+	meta := RexBlockMeta{CWDs: []string{}}
+	if raw.Block.BlockID != "" || raw.Block.WindowID != "" || raw.Block.Label != "" {
+		meta.BlockID = raw.Block.BlockID
+		meta.WindowID = raw.Block.WindowID
+		meta.Label = raw.Block.Label
+	} else {
+		meta.BlockID = raw.BlockID
+		meta.WindowID = raw.WindowID
+		meta.Label = raw.Label
+	}
+	if meta.BlockID != "" && meta.BlockID != blockID {
+		return RexBlockMeta{}, false
+	}
+
+	appendCWD := func(c string) {
+		if c != "" {
+			meta.CWDs = append(meta.CWDs, c)
+		}
+	}
+
+	// best-effort process cwds
+	func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, "rex", "block", "call", "-b", blockID, "process").Output()
+		if err != nil {
+			return
+		}
+		var proc struct {
+			Foreground struct {
+				Cwd string `json:"cwd"`
+			} `json:"foreground"`
+			Child struct {
+				Cwd string `json:"cwd"`
+			} `json:"child"`
+			Ancestors []struct {
+				Cwd string `json:"cwd"`
+			} `json:"ancestors"`
+		}
+		if err := json.Unmarshal(bytes.TrimSpace(out), &proc); err != nil {
+			return
+		}
+		appendCWD(proc.Foreground.Cwd)
+		appendCWD(proc.Child.Cwd)
+		for _, a := range proc.Ancestors {
+			appendCWD(a.Cwd)
+		}
+	}()
+
+	// best-effort pwd
+	func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, "rex", "block", "call", "-b", blockID, "pwd").Output()
+		if err != nil {
+			return
+		}
+		var res struct {
+			Pwd string `json:"pwd"`
+		}
+		if err := json.Unmarshal(bytes.TrimSpace(out), &res); err != nil || res.Pwd == "" {
+			return
+		}
+		pwd := res.Pwd
+		if strings.HasPrefix(strings.ToLower(pwd), "file://") {
+			if u, err := url.Parse(pwd); err == nil {
+				p := u.Path
+				if len(p) >= 3 && p[0] == '/' && ((p[1] >= 'A' && p[1] <= 'Z') || (p[1] >= 'a' && p[1] <= 'z')) && p[2] == ':' {
+					p = p[1:]
+				}
+				if p != "" {
+					pwd = p
+				}
+			}
+		}
+		appendCWD(pwd)
+	}()
+
+	// best-effort title
+	func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, "rex", "block", "call", "-b", blockID, "title").Output()
+		if err != nil {
+			return
+		}
+		var res struct {
+			Title string `json:"title"`
+		}
+		if err := json.Unmarshal(bytes.TrimSpace(out), &res); err == nil {
+			meta.Title = res.Title
+		}
+	}()
+
+	return meta, true
 }
 
 // RexLayout creates the Tab-1 right split running `swarmctl tui --run <id>` and
@@ -608,6 +751,13 @@ type RexSpawnOpts struct {
 	Cwd        string
 	BriefFile  string
 	DshProfile string
+	ScrubEnv   bool
+	KeepEnv    []string
+}
+
+// RexBlockAlive reports whether a rex block currently exists.
+func RexBlockAlive(blockID string) bool {
+	return rexBlockAlive(blockID)
 }
 
 func rexBlockAlive(blockID string) bool {
@@ -713,6 +863,12 @@ func rexSpawnLocked(opts RexSpawnOpts) (map[string]any, error) {
 	if opts.DshProfile != "" {
 		workerArgs = append(workerArgs, "--dsh-profile", opts.DshProfile)
 	}
+	if opts.ScrubEnv {
+		workerArgs = append(workerArgs, "--scrub-env")
+	}
+	if len(opts.KeepEnv) > 0 {
+		workerArgs = append(workerArgs, "--keep-env", strings.Join(opts.KeepEnv, ","))
+	}
 
 	existing := []store.Member{}
 	maxIdx := 0
@@ -797,7 +953,7 @@ func rexSpawnLocked(opts RexSpawnOpts) (map[string]any, error) {
 		return cause
 	}
 
-	envArgs := rexJSONEnvArgs()
+	envArgs := append(rexJSONEnvArgs(), "--env", "SWARM_OWNER=swarm:"+plan.RunID+":"+id)
 	var res *rexSplitResult
 	if anchor.ID == "" {
 		args := []string{"window", "new", "role:" + roleGroup, "-c", cwd, "--keep-open", "--focus=false", "--json"}

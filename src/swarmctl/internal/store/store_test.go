@@ -161,11 +161,38 @@ func TestNormalizeIDAndTargets(t *testing.T) {
 			t.Errorf("NormalizeID(%q) = %q, want %q", input, got, want)
 		}
 	}
-	if got := NormalizeTargets([]string{" @all ", "@impl-1,impl-1", "", "@verifier"}); strings.Join(got, ",") != "all,impl-1,verifier" {
+	got, err := NormalizeTargets([]string{" @all ", "@impl-1,impl-1", "@verifier"})
+	if err != nil {
+		t.Fatalf("NormalizeTargets valid input: %v", err)
+	}
+	if strings.Join(got, ",") != "all,impl-1,verifier" {
 		t.Fatalf("NormalizeTargets = %v", got)
 	}
-	if got := NormalizeTargets(nil); strings.Join(got, ",") != "all" {
-		t.Fatalf("NormalizeTargets(nil) = %v, want [all]", got)
+	got, err = NormalizeTargets(nil)
+	if err != nil || strings.Join(got, ",") != "all" {
+		t.Fatalf("NormalizeTargets(nil) = %v, %v; want [all]", got, err)
+	}
+	for _, bad := range [][]string{
+		{""},
+		{"   "},
+		{"@"},
+		{"@@coordinator"},
+		{"impl-1,"},
+		{",impl-1"},
+		{"bad target"},
+		{"-flag"},
+		{"valid", ""},
+	} {
+		if _, err := NormalizeTargets(bad); err == nil {
+			t.Errorf("NormalizeTargets(%q) accepted, want error", bad)
+		}
+	}
+	// invalid targets must never reach the board
+	runDir, _ := newTestRun(t)
+	for _, bad := range [][]string{{"@"}, {"@@coordinator"}, {"impl-1,"}, {"   "}} {
+		if _, err := AppendPost(runDir, PostInput{From: "human", To: bad, Tag: "note", Body: "x"}); err == nil {
+			t.Errorf("AppendPost to %q accepted", bad)
+		}
 	}
 }
 
