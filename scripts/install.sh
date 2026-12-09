@@ -3,44 +3,52 @@ set -euo pipefail
 
 SKILL_DIR="$(cd "$(dirname "$0")/.." && pwd -P)"
 BIN_DIR="$HOME/.local/bin"
-AGENTS_SKILLS_DIR="$HOME/.agents/skills"
-CLAUDE_SKILLS_DIR="$HOME/.claude/skills"
 TARGET_BIN="$BIN_DIR/swarmctl"
 TMP_BIN="$BIN_DIR/.swarmctl.tmp.$$"
-AGENTS_LINK="$AGENTS_SKILLS_DIR/agent-swarm"
-CLAUDE_LINK="$CLAUDE_SKILLS_DIR/agent-swarm"
 
 cleanup() {
   rm -f "$TMP_BIN"
 }
 trap cleanup EXIT
 
-mkdir -p "$BIN_DIR" "$AGENTS_SKILLS_DIR" "$CLAUDE_SKILLS_DIR"
-
-if [ "$SKILL_DIR" != "$AGENTS_LINK" ] && [ -e "$AGENTS_LINK" ] && [ ! -L "$AGENTS_LINK" ]; then
-  echo "install.sh: $AGENTS_LINK exists and is not a symlink; refusing to replace it" >&2
-  exit 1
+# Always install into standard cross-agent and Claude global skill dirs,
+# plus any installed harness-specific global skill dirs (Antigravity/agy, Grok, Cursor).
+SKILL_ROOTS=(
+  "$HOME/.agents/skills"
+  "$HOME/.claude/skills"
+)
+if [ -d "$HOME/.gemini" ] || command -v agy >/dev/null 2>&1; then
+  SKILL_ROOTS+=("$HOME/.gemini/config/skills")
+fi
+if [ -d "$HOME/.grok" ] || command -v grok >/dev/null 2>&1; then
+  SKILL_ROOTS+=("$HOME/.grok/skills")
+fi
+if [ -d "$HOME/.cursor" ]; then
+  SKILL_ROOTS+=("$HOME/.cursor/skills")
 fi
 
-if [ "$SKILL_DIR" != "$CLAUDE_LINK" ] && [ -e "$CLAUDE_LINK" ] && [ ! -L "$CLAUDE_LINK" ]; then
-  echo "install.sh: $CLAUDE_LINK exists and is not a symlink; refusing to replace it" >&2
-  exit 1
-fi
+mkdir -p "$BIN_DIR"
+for root in "${SKILL_ROOTS[@]}"; do
+  mkdir -p "$root"
+  link="$root/agent-swarm"
+  if [ "$SKILL_DIR" != "$link" ] && [ -e "$link" ] && [ ! -L "$link" ]; then
+    echo "install.sh: $link exists and is not a symlink; refusing to replace it" >&2
+    exit 1
+  fi
+done
 
 echo "building swarmctl..."
 "$SKILL_DIR/scripts/build.sh" --out "$TMP_BIN"
 chmod +x "$TMP_BIN"
 mv -f "$TMP_BIN" "$TARGET_BIN"
 
-if [ "$SKILL_DIR" != "$AGENTS_LINK" ]; then
-  ln -sfn "$SKILL_DIR" "$AGENTS_LINK"
-  echo "linked $AGENTS_LINK -> $SKILL_DIR"
-fi
-
-if [ "$SKILL_DIR" != "$CLAUDE_LINK" ]; then
-  ln -sfn "$SKILL_DIR" "$CLAUDE_LINK"
-  echo "linked $CLAUDE_LINK -> $SKILL_DIR"
-fi
+for root in "${SKILL_ROOTS[@]}"; do
+  link="$root/agent-swarm"
+  if [ "$SKILL_DIR" != "$link" ]; then
+    ln -sfn "$SKILL_DIR" "$link"
+    echo "linked $link -> $SKILL_DIR"
+  fi
+done
 
 case ":$PATH:" in
   *":$BIN_DIR:"*) ;;

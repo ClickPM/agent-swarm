@@ -76,9 +76,9 @@ cd agent-swarm
 ```
 
 `scripts/install.sh` 会自动完成：
-1. 先检查 `~/.agents/skills/agent-swarm` 与 `~/.claude/skills/agent-swarm` 不存在非软链目录冲突（安全前置检查，拒绝误覆盖）。
+1. 先检查所有目标全局技能目录不存在非软链的 `agent-swarm` 目录冲突（安全前置检查，拒绝误覆盖）。
 2. 编译纯 Go 单文件 `swarmctl` 并原子替换安装到 `~/.local/bin/swarmctl`。
-3. 将本仓库软链至 `~/.agents/skills/agent-swarm` 与 `~/.claude/skills/agent-swarm`，让 Antigravity、Claude Code、Codex、Pi、T3 Code 在任意项目中自动发现此全局技能。
+3. 将本仓库软链至 `~/.agents/skills/agent-swarm`、`~/.claude/skills/agent-swarm`，以及本机已安装引擎的专属目录（Antigravity `agy` / T3 Antigravity 的 `~/.gemini/config/skills/agent-swarm`、`~/.grok/skills/agent-swarm`、`~/.cursor/skills/agent-swarm`），确保所有 Agent 都能在任意项目中通过 `/agent-swarm` 发现此技能。
 
 确认 `~/.local/bin` 已加入 `PATH`：
 

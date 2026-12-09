@@ -76,9 +76,9 @@ cd agent-swarm
 ```
 
 `scripts/install.sh` will:
-1. Verify `~/.agents/skills/agent-swarm` and `~/.claude/skills/agent-swarm` have no conflicting non-symlink directories before touching anything.
+1. Verify all target global skill directories have no conflicting non-symlink `agent-swarm` directories before touching anything.
 2. Build pure-Go `swarmctl` and atomically install it to `~/.local/bin/swarmctl`.
-3. Symlink this repository into both `~/.agents/skills/agent-swarm` and `~/.claude/skills/agent-swarm` so Antigravity, Claude Code, Codex, Pi, and T3 Code discover the skill globally across all projects.
+3. Symlink this repository into `~/.agents/skills/agent-swarm`, `~/.claude/skills/agent-swarm`, and any detected harness skill directories (`~/.gemini/config/skills/agent-swarm` for Antigravity `agy` & T3 Antigravity, `~/.grok/skills/agent-swarm`, `~/.cursor/skills/agent-swarm`) so every agent discovers `/agent-swarm` globally across all projects.
 
 Ensure `~/.local/bin` is on your `PATH`:
 
