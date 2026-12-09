@@ -199,30 +199,52 @@ func isRedactionSafePlaceholder(val string) bool {
 	return false
 }
 
-func redactStringReplacements(re *regexp.Regexp, s string, replacement string, count *int) string {
-	return re.ReplaceAllStringFunc(s, func(match string) string {
-		*count++
-		return replacement
-	})
+func isUnquotedSafeContinuation(s string, end int, val string) bool {
+	if end >= len(s) {
+		return false
+	}
+	return (strings.HasPrefix(val, "<") && s[end] == '>') ||
+		(val == "[REDACTED" && s[end] == ']') ||
+		(strings.HasPrefix(val, "${") && s[end] == '}' && shellVarRefRe.MatchString(val+"}"))
 }
 
-func rewriteRegexMatches(s string, re *regexp.Regexp, fn func(groups []int, match string, end int) (string, bool)) (string, int) {
+func stripAuthScheme(val string) string {
+	for _, scheme := range []string{"Bearer", "Basic", "Token", "Digest", "ApiKey"} {
+		if len(val) > len(scheme) && strings.EqualFold(val[:len(scheme)], scheme) && (val[len(scheme)] == ' ' || val[len(scheme)] == '\t') {
+			return strings.TrimLeft(val[len(scheme):], " \t")
+		}
+	}
+	return ""
+}
+
+func isSafeCredentialValue(s string, end int, val string, unquoted bool) bool {
+	check := func(v string) bool {
+		return isRedactionSafePlaceholder(v) || (unquoted && isUnquotedSafeContinuation(s, end, v))
+	}
+	if check(val) {
+		return true
+	}
+	if cred := stripAuthScheme(val); cred != "" && check(cred) {
+		return true
+	}
+	return false
+}
+
+func rewriteMatches(s string, re *regexp.Regexp, fn func(groups []int, match string) (string, bool)) (string, int) {
 	matches := re.FindAllStringSubmatchIndex(s, -1)
 	if len(matches) == 0 {
 		return s, 0
 	}
 	var b strings.Builder
-	count := 0
-	last := 0
-	for _, groups := range matches {
-		match := s[groups[0]:groups[1]]
-		repl, changed := fn(groups, match, groups[1])
+	count, last := 0, 0
+	for _, g := range matches {
+		repl, changed := fn(g, s[g[0]:g[1]])
 		if !changed {
 			continue
 		}
-		b.WriteString(s[last:groups[0]])
+		b.WriteString(s[last:g[0]])
 		b.WriteString(repl)
-		last = groups[1]
+		last = g[1]
 		count++
 	}
 	if count == 0 {
@@ -232,190 +254,97 @@ func rewriteRegexMatches(s string, re *regexp.Regexp, fn func(groups []int, matc
 	return b.String(), count
 }
 
-func groupText(s string, groups []int, ix int) string {
-	if ix*2+1 >= len(groups) || groups[ix*2] < 0 {
-		return ""
-	}
-	return s[groups[ix*2]:groups[ix*2+1]]
-}
-
-func replaceGroupInMatch(match string, groups []int, ix int, replacement string) string {
-	start := groups[ix*2] - groups[0]
-	end := groups[ix*2+1] - groups[0]
-	return match[:start] + replacement + match[end:]
-}
-
-var pemPrivateKeyBlockRe = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
-var pemPrivateKeyTruncatedRe = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:\r?\n[A-Za-z0-9+/=\r\n]{16,})?`)
-var jsonSecretValueRe = regexp.MustCompile(`"([A-Za-z_][A-Za-z0-9_.-]*)"([ \t\r\n]*:[ \t\r\n]*)(?:"((?:[^"\\\r\n]|\\.)+)"|'((?:[^'\\\r\n]|\\.)+)')`)
-var singleQuotedJSONSecretValueRe = regexp.MustCompile(`'([A-Za-z_][A-Za-z0-9_.-]*)'([ \t\r\n]*:[ \t\r\n]*)(?:"((?:[^"\\\r\n]|\\.)+)"|'((?:[^'\\\r\n]|\\.)+)')`)
-var equalsSecretValueRe = regexp.MustCompile(`(^|[^A-Za-z0-9_.-])([A-Za-z_][A-Za-z0-9_.-]*)([ \t]*=[ \t]*)(?:"((?:[^"\\\r\n]|\\.)*)"|'((?:[^'\\\r\n]|\\.)*)'|([^\s"'&,;)}\]>]+))`)
-var authorizationSchemeRe = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_./\\-])((?:proxy-)?authorization)(:[ \t]*)(?:"((?:[^"\\\r\n]|\\.)*)"|'((?:[^'\\\r\n]|\\.)*)'|((?:Bearer|Basic|Token|Digest|ApiKey)[ \t]+[^\s"'&,;)}\]>]+|[^\s"'&,;)}\]>]+))`)
-var colonSecretValueRe = regexp.MustCompile(`(^|[^A-Za-z0-9_./\\-])([A-Za-z_][A-Za-z0-9_.-]*)(:[ \t]+)(?:"((?:[^"\\\r\n]|\\.)*)"|'((?:[^'\\\r\n]|\\.)*)'|((?:Bearer|Basic|Token|Digest|ApiKey)[ \t]+[^\s"'&,;)}\]>]+|[^\s"'&,;)}\]>]+))`)
-
-var knownTokenRes = []*regexp.Regexp{
-	regexp.MustCompile(`(^|[^A-Za-z0-9_-])(sk-[A-Za-z0-9_-]{20,})`),
-	regexp.MustCompile(`(^|[^A-Za-z0-9_])(gh[pousr]_[A-Za-z0-9_]{16,})`),
-	regexp.MustCompile(`(^|[^A-Za-z0-9_])(github_pat_[A-Za-z0-9_]{16,})`),
-	regexp.MustCompile(`(^|[^A-Za-z0-9_-])(xox[abprs]-[A-Za-z0-9-]{10,})`),
-	regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`),
-	regexp.MustCompile(`(^|[^A-Za-z0-9_-])(AIza[0-9A-Za-z_-]{35})`),
-	regexp.MustCompile(`(?i)\b(Bearer[ \t]+)[A-Za-z0-9._~+/=-]{20,}`),
-}
-
-func unquotedPlaceholderContinuation(s string, end int, val string) bool {
-	if end >= len(s) {
-		return false
-	}
-	if strings.HasPrefix(val, "<") && s[end] == '>' {
-		return true
-	}
-	if val == "[REDACTED" && s[end] == ']' {
-		return true
-	}
-	if strings.HasPrefix(val, "${") && s[end] == '}' && shellVarRefRe.MatchString(val+"}") {
-		return true
-	}
-	return false
-}
-
-func schemeCredential(val string) string {
-	for _, scheme := range []string{"Bearer", "Basic", "Token", "Digest", "ApiKey"} {
-		if len(val) > len(scheme) && strings.EqualFold(val[:len(scheme)], scheme) && (val[len(scheme)] == ' ' || val[len(scheme)] == '\t') {
-			return strings.TrimLeft(val[len(scheme):], " \t")
+func firstMatchedGroup(s string, g []int, indices ...int) (int, string) {
+	for _, ix := range indices {
+		if ix*2+1 < len(g) && g[ix*2] >= 0 {
+			return ix, s[g[ix*2]:g[ix*2+1]]
 		}
 	}
-	return ""
+	return -1, ""
 }
 
-// RedactSecrets replaces common credential values and token shapes with
-// [REDACTED], returning the rewritten text and number of redactions.
+func replaceGroup(match string, g []int, ix int, repl string) string {
+	return match[:g[ix*2]-g[0]] + repl + match[g[ix*2+1]-g[0]:]
+}
+
+var (
+	pemPrivateKeyRe = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:.*?-----END [A-Z0-9 ]*PRIVATE KEY-----|(?:\r?\n[A-Za-z0-9+/=\r\n]{16,})?)`)
+	authHeaderRe    = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_./\\"'-])((?:proxy-)?authorization:[ \t]*)([^\r\n]+)`)
+	quotedKVRe      = regexp.MustCompile(`["']([A-Za-z_][A-Za-z0-9_.-]*)["'][ \t\r\n]*:[ \t\r\n]*(?:"((?:[^"\\\r\n]|\\.)+)"|'((?:[^'\\\r\n]|\\.)+)')`)
+	assignKVRe      = regexp.MustCompile(`(^|[^A-Za-z0-9_./\\-])([A-Za-z_][A-Za-z0-9_.-]*)(?:[ \t]*=[ \t]*|:[ \t]+)(?:"((?:[^"\\\r\n]|\\.)*)"|'((?:[^'\\\r\n]|\\.)*)'|((?:(?:Bearer|Basic|Token|Digest|ApiKey)[ \t]+)?[^\s"'&,;)}\]>]+))`)
+	knownTokenRes   = []*regexp.Regexp{
+		regexp.MustCompile(`(^|[^A-Za-z0-9_-])(sk-[A-Za-z0-9_-]{20,})`),
+		regexp.MustCompile(`(^|[^A-Za-z0-9_])(gh[pousr]_[A-Za-z0-9_]{16,})`),
+		regexp.MustCompile(`(^|[^A-Za-z0-9_])(github_pat_[A-Za-z0-9_]{16,})`),
+		regexp.MustCompile(`(^|[^A-Za-z0-9_-])(xox[abprs]-[A-Za-z0-9-]{10,})`),
+		regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`),
+		regexp.MustCompile(`(^|[^A-Za-z0-9_-])(AIza[0-9A-Za-z_-]{35})`),
+		regexp.MustCompile(`(?i)\b(Bearer[ \t]+)[A-Za-z0-9._~+/=-]{20,}`),
+	}
+)
+
+// RedactSecrets replaces common credential values and high-signal token shapes
+// with [REDACTED] (best-effort hygiene before persisting board posts).
 func RedactSecrets(s string) (string, int) {
 	count := 0
-	s = redactStringReplacements(pemPrivateKeyBlockRe, s, "[REDACTED]", &count)
-	s = redactStringReplacements(pemPrivateKeyTruncatedRe, s, "[REDACTED]", &count)
+	s = pemPrivateKeyRe.ReplaceAllStringFunc(s, func(string) string {
+		count++
+		return "[REDACTED]"
+	})
 
 	var n int
-	jsonValue := func(groups []int, match string, end int) (string, bool) {
-		name := groupText(s, groups, 1)
-		val := groupText(s, groups, 3)
-		ix := 3
-		if groups[3*2] < 0 {
-			val = groupText(s, groups, 4)
-			ix = 4
+	// Authorization / Proxy-Authorization headers: redact entire rest-of-line
+	// value (covers Bearer, Basic, Token, parameterized Digest, raw creds).
+	s, n = rewriteMatches(s, authHeaderRe, func(g []int, match string) (string, bool) {
+		val := strings.TrimSpace(s[g[6]:g[7]])
+		quoted := len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\''))
+		inner := val
+		if quoted {
+			inner = val[1 : len(val)-1]
 		}
-		if !IsSecretEnvName(name) || isRedactionSafePlaceholder(val) {
+		if isSafeCredentialValue(s, g[7], inner, !quoted) {
 			return match, false
 		}
-		if cred := schemeCredential(val); cred != "" && isRedactionSafePlaceholder(cred) {
-			return match, false
+		repl := "[REDACTED]"
+		if quoted {
+			repl = string(val[0]) + "[REDACTED]" + string(val[len(val)-1])
 		}
-		return replaceGroupInMatch(match, groups, ix, "[REDACTED]"), true
-	}
-	s, n = rewriteRegexMatches(s, jsonSecretValueRe, jsonValue)
-	count += n
-	s, n = rewriteRegexMatches(s, singleQuotedJSONSecretValueRe, jsonValue)
-	count += n
-
-	s, n = rewriteRegexMatches(s, equalsSecretValueRe, func(groups []int, match string, end int) (string, bool) {
-		base := s
-		name := groupText(base, groups, 2)
-		val := groupText(base, groups, 4)
-		if groups[4*2] < 0 {
-			val = groupText(base, groups, 5)
-		}
-		unquoted := groupText(base, groups, 6)
-		if unquoted != "" {
-			val = unquoted
-			if strings.HasPrefix(val, "=") || unquotedPlaceholderContinuation(base, end, val) {
-				return match, false
-			}
-		}
-		if !IsSecretEnvName(name) || isRedactionSafePlaceholder(val) {
-			return match, false
-		}
-		if cred := schemeCredential(val); cred != "" && isRedactionSafePlaceholder(cred) {
-			return match, false
-		}
-		ix := 4
-		if groups[4*2] < 0 {
-			ix = 5
-		}
-		if groups[4*2] < 0 && groups[5*2] < 0 {
-			ix = 6
-		}
-		return replaceGroupInMatch(match, groups, ix, "[REDACTED]"), true
+		return replaceGroup(match, g, 3, repl), true
 	})
 	count += n
 
-	s, n = rewriteRegexMatches(s, authorizationSchemeRe, func(groups []int, match string, end int) (string, bool) {
-		val := groupText(s, groups, 4)
-		ix := 4
-		if groups[4*2] < 0 {
-			val = groupText(s, groups, 5)
-			ix = 5
-		}
-		unquoted := ""
-		if groups[4*2] < 0 && groups[5*2] < 0 {
-			unquoted = groupText(s, groups, 6)
-			val = unquoted
-			ix = 6
-		}
-		if isRedactionSafePlaceholder(val) {
+	// Quoted JSON / dict key-value pairs ("api_key": "...", 'api_key': '...').
+	s, n = rewriteMatches(s, quotedKVRe, func(g []int, match string) (string, bool) {
+		name := s[g[2]:g[3]]
+		ix, val := firstMatchedGroup(s, g, 2, 3)
+		if !IsSecretEnvName(name) || isSafeCredentialValue(s, g[1], val, false) {
 			return match, false
 		}
-		if unquoted != "" && unquotedPlaceholderContinuation(s, end, val) {
-			return match, false
-		}
-		if cred := schemeCredential(val); cred != "" && (isRedactionSafePlaceholder(cred) || unquotedPlaceholderContinuation(s, end, cred)) {
-			return match, false
-		}
-		return replaceGroupInMatch(match, groups, ix, "[REDACTED]"), true
+		return replaceGroup(match, g, ix, "[REDACTED]"), true
 	})
 	count += n
 
-	s, n = rewriteRegexMatches(s, colonSecretValueRe, func(groups []int, match string, end int) (string, bool) {
-		name := groupText(s, groups, 2)
-		val := groupText(s, groups, 4)
-		ix := 4
-		if groups[4*2] < 0 {
-			val = groupText(s, groups, 5)
-			ix = 5
-		}
-		if groups[4*2] < 0 && groups[5*2] < 0 {
-			val = groupText(s, groups, 6)
-			ix = 6
-			if unquotedPlaceholderContinuation(s, end, val) {
-				return match, false
-			}
-			if cred := schemeCredential(val); cred != "" && (isRedactionSafePlaceholder(cred) || unquotedPlaceholderContinuation(s, end, cred)) {
-				return match, false
-			}
-		}
-		if !IsSecretEnvName(name) || isRedactionSafePlaceholder(val) {
+	// Key=value and key: value assignments.
+	s, n = rewriteMatches(s, assignKVRe, func(g []int, match string) (string, bool) {
+		name := s[g[4]:g[5]]
+		ix, val := firstMatchedGroup(s, g, 3, 4, 5)
+		unquoted := ix == 5
+		if (unquoted && strings.HasPrefix(val, "=")) || !IsSecretEnvName(name) || isSafeCredentialValue(s, g[1], val, unquoted) {
 			return match, false
 		}
-		if cred := schemeCredential(val); cred != "" && isRedactionSafePlaceholder(cred) {
-			return match, false
-		}
-		return replaceGroupInMatch(match, groups, ix, "[REDACTED]"), true
+		return replaceGroup(match, g, ix, "[REDACTED]"), true
 	})
 	count += n
 
 	for _, re := range knownTokenRes {
-		n := 0
 		s = re.ReplaceAllStringFunc(s, func(match string) string {
 			parts := re.FindStringSubmatch(match)
-			n++
-			if len(parts) >= 3 {
-				return parts[1] + "[REDACTED]"
-			}
-			if len(parts) == 2 && parts[1] != "" && strings.HasPrefix(match, parts[1]) {
+			count++
+			if len(parts) >= 3 || (len(parts) == 2 && parts[1] != "" && strings.HasPrefix(match, parts[1])) {
 				return parts[1] + "[REDACTED]"
 			}
 			return "[REDACTED]"
 		})
-		count += n
 	}
 	return s, count
 }

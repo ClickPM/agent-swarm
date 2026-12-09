@@ -157,7 +157,7 @@ Tab 3: role:verifier
 | `swarmctl rex-layout --run ID [--coord-block B] [--ratio 45] [--json]` | Open Tab 1 right-hand TUI Board split (`--focus=false`) + shared delivery daemon |
 | `swarmctl rex-spawn --run ID --id M --role-group G --agent CLI [...] [--scrub-env] [--keep-env A,B] [--json]` | Spawn worker in role-grouped Rex tab (new tab for 1st, split for 2nd+); injects `SWARMCTL` + `PATH` |
 | `swarmctl worker-wrap --run ID --id M --agent CLI [--model M] [--brief-file F] [--scrub-env] [--keep-env A,B]` | Emit OSC 7501 status, inject `SWARMCTL` + `PATH`, run interactive CLI, update roster on exit |
-| `swarmctl worktree create\|list\|landing-check\|remove --run ID [...] [--keep-pane] [--json]` | Manage isolated git worktrees (Rex/tmux/standalone) & fail-closed landing audit; remove closes live worker panes unless `--keep-pane` and retries transient locks |
+| `swarmctl worktree create\|list\|landing-check\|remove --run ID [...] [--json]` | Manage isolated git worktrees (Rex/tmux/standalone) & fail-closed landing audit; remove never closes panes and retries brief directory locks |
 | `swarmctl serve --run ID [--port 0] [--detach] [--idle-timeout 2h] [--no-t3-push] [--json]` | Start localhost HTTP+SSE Web Board & delivery daemon |
 | `swarmctl tui --run ID` | Open interactive terminal TUI Board |
 | `swarmctl stop --run ID [--close-rex-panes] [--json]` | Gracefully shut down daemon (verified PID/instance), mark run completed |
@@ -173,10 +173,9 @@ agent-swarm/
 ├── LICENSE                     # MIT License
 ├── design/
 │   ├── SPEC.md                 # Canonical CLI, schema, layout & security contract
-│   ├── board-mockup.html       # Standalone Web Board UI (Claude Artifact source)
+│   ├── RESPONSIVE.md           # Responsive layout contract (Web + TUI)
 │   ├── board-preview.png       # Dark wide + light narrow visual preview
-│   ├── design-tokens.md        # Web CSS & Bubble Tea / Lipgloss color tokens
-│   └── artifact-meta.json      # Artifact provenance & verification metadata
+│   └── design-tokens.md        # Web CSS & Bubble Tea / Lipgloss color tokens
 ├── references/                 # Runtime templates & routing/brief contracts
 │   ├── runtime-t3.md
 │   ├── runtime-rex.md

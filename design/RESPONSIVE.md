@@ -1,23 +1,12 @@
 # Swarm Board 响应式布局规范（Responsive v2）
 
 > 适用范围：`src/swarmctl/internal/web/index.html`（Web 看板）与 `src/swarmctl/internal/tui/tui.go`（TUI 看板）。
-> 视觉语言、token、组件沿用 `design-tokens.md` 和 `board-mockup.html`，本文件**只改布局**，不新增颜色或字体。
-> 参考实现：`design/board-mockup-responsive.html`。它基于当前 `index.html` 复制而来，已经完整实现本文的判定、切换、成员条和图谱适配，可以逐段对照移植。
+> 视觉语言、token、组件沿用 `design-tokens.md`，本文件**只定义响应式布局契约**，不新增颜色或字体。
+> 生产实现位于 `src/swarmctl/internal/web/index.html`（内置示例模式 `?sample=1&layout=auto|portrait|landscape&debug=layout`）。
 
 ## 0. 一句话规则
 
 **用「实际可用区域」的宽度和宽高比共同判定布局：宽度 < 520 为 `compact`；宽度 ≥ 900 且宽高比 ≥ 1.10 为 `landscape`；其余都是 `portrait`。退出阈值留有滞回（compact 在 ≥ 544 时才退出，landscape 在宽度 < 860 或宽高比 < 0.95 时才退出）。页头提供 Auto / 竖向 / 横向 三档覆盖，优先级为 URL `?layout=` > `localStorage` > Auto。强制竖向时，整个应用收进左对齐的 680px 列。**
-
-| 文件 | 内容 |
-|---|---|
-| `design/RESPONSIVE.md` | 本规范（判定算法、各布局规则、TUI、实现清单、验收矩阵） |
-| `design/board-mockup-responsive.html` | 自包含 mockup，`file://` 直接打开即为示例数据；支持 `?layout=auto\|portrait\|landscape`、`?col=<px>`、`?strip=1`、`?debug=layout`、`#board\|#overview\|#graph` |
-| `design/responsive-portrait.png` | 640×1040，Auto → portrait，Board |
-| `design/responsive-portrait-overview.png` / `-graph.png` / `-drawer.png` | 640×1040 下的 Overview、Graph，以及成员抽屉展开态 |
-| `design/responsive-landscape.png` | 1280×800，Auto → landscape |
-| `design/responsive-ultrawide.png` | 1707×1067，Auto → landscape，正文列限宽 |
-| `design/responsive-compact.png` | 390×844，Auto → compact |
-| `design/responsive-forced-portrait.png` | 1707×1067 + `?layout=portrait`，内容收在 680px 左列 |
 
 ---
 
@@ -311,15 +300,13 @@ func (m model) isStacked() bool {
 | 11 | 拖动宽度 880↔920，高 800 | — | 无闪烁 | 在 860–900 之间来回拖不会反复切换（滞回）；若 1.5 秒内仍发生第 3 次切换，则冻结 0.8 秒 |
 | 12 | `#roster` | — | Board 加抽屉 | 旧链接打开抽屉并切到 Board；landscape 下只切到 Board |
 
-1–8 号用例已在 mockup 上用 headless Chrome 全部跑过（3 个视图 × 9 个视口，包括 390×844），结果都是 `no-x-overflow`。命令如下：
+1–8 号用例可通过 `swarmctl serve` 配合 headless Chrome 回归验证（`no-x-overflow`）：
 
 ```bash
 CH="${CHROME:-chrome-headless-shell}"   # any headless Chrome/Chromium binary
-U="file://$(pwd)/design/board-mockup-responsive.html"   # run from the repo root
-"$CH" --headless --disable-gpu --virtual-time-budget=2000 --window-size=640,1040 --dump-dom "$U?debug=layout#graph" | grep -o 'data-ovf="[01]">[^<]*'
+U="http://127.0.0.1:<port>/?sample=1"
+"$CH" --headless --disable-gpu --virtual-time-budget=2000 --window-size=640,1040 --dump-dom "$U&debug=layout#graph" | grep -o 'data-ovf="[01]">[^<]*'
 ```
-
-实现完成后，把 `$U` 换成 `http://127.0.0.1:<port>/?sample=1&debug=layout` 再跑同一组用例。
 
 ---
 

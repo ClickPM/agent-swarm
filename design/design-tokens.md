@@ -1,6 +1,6 @@
 # Swarm Board — Design Tokens
 
-Source of truth: `board-mockup.html`, published at Claude Artifact `https://claude.ai/artifact/JUBZTEsTT1EmMG3DV6zY6S` (v1). Every value below is a CSS custom property on `:root`. Each one uses `light-dark(light, dark)`, so the theme switches when `color-scheme` changes.
+Source of truth: `src/swarmctl/internal/web/index.html` (derived from the initial Claude Artifact design). Every value below is a CSS custom property on `:root`. Each one uses `light-dark(light, dark)`, so the theme switches when `color-scheme` changes.
 
 ## Theme switching
 

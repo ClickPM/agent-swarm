@@ -358,35 +358,13 @@ assert.strictEqual(env.location.hash, '#board', 'scenario D final hash: ' + env.
 console.log('url rewrite token scrub ok');
 `
 	harnessPath := writeNodeHarness(t, dir, "url-harness.js", harness)
-	for _, tc := range []struct {
-		name string
-		path string
-	}{
-		{name: "IndexHTML", path: indexPath},
-	} {
-		cmd := exec.Command("node", harnessPath, tc.path)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("%s node URL rewrite regression failed: %v\n%s", tc.name, err, out)
-		}
-		if !strings.Contains(string(out), "url rewrite token scrub ok") {
-			t.Fatalf("%s unexpected node output: %s", tc.name, out)
-		}
+	cmd := exec.Command("node", harnessPath, indexPath)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("IndexHTML node URL rewrite regression failed: %v\n%s", err, out)
 	}
-	mockPath := filepath.Join("..", "..", "..", "..", "design", "board-mockup-responsive.html")
-	if data, err := os.ReadFile(mockPath); err == nil {
-		copyPath := filepath.Join(dir, "board-mockup-responsive.html")
-		if err := os.WriteFile(copyPath, data, 0o644); err != nil {
-			t.Fatal(err)
-		}
-		cmd := exec.Command("node", harnessPath, copyPath)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("board mockup node URL rewrite regression failed: %v\n%s", err, out)
-		}
-		if !strings.Contains(string(out), "url rewrite token scrub ok") {
-			t.Fatalf("board mockup unexpected node output: %s", out)
-		}
+	if !strings.Contains(string(out), "url rewrite token scrub ok") {
+		t.Fatalf("IndexHTML unexpected node output: %s", out)
 	}
 }
 

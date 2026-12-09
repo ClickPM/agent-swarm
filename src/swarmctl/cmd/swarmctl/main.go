@@ -180,7 +180,7 @@ var cmdHelps = map[string]string{
 	"worktree create":        "swarmctl worktree create --run ID --member|--id M [--base REF] [--branch B] [--json]",
 	"worktree list":          "swarmctl worktree list --run ID [--json]",
 	"worktree landing-check": "swarmctl worktree landing-check --run ID [--member|--id M] [--base REF] [--strict] [--json]",
-	"worktree remove":        "swarmctl worktree remove --run ID --member|--id M [--force] [--keep-pane] [--json]",
+	"worktree remove":        "swarmctl worktree remove --run ID --member|--id M [--force] [--json]",
 	"serve":                  "swarmctl serve --run ID [--port 0] [--detach] [--foreground] [--idle-timeout 2h] [--no-t3-push] [--json]\n  default: foreground; --detach spawns a background daemon",
 	"tui":                    "swarmctl tui --run ID",
 	"stop":                   "swarmctl stop --run ID [--close-rex-panes] [--json]",
@@ -946,7 +946,7 @@ func cmdWorktree(args []string) {
 			os.Exit(1)
 		}
 	case "remove":
-		if err := worktree.RemoveWithOpts(worktree.RemoveOpts{RunDir: runDir, MemberID: member, Force: boolFlag(flags, "force"), KeepPane: boolFlag(flags, "keep-pane")}); err != nil {
+		if err := worktree.Remove(runDir, member, boolFlag(flags, "force")); err != nil {
 			fatalf("%v", err)
 		}
 		out(jsonMode, map[string]any{"ok": true}, func() { fmt.Println("worktree removed") })

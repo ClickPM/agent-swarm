@@ -157,7 +157,7 @@ Tab 3: role:verifier
 | `swarmctl rex-layout --run ID [--coord-block B] [--ratio 45] [--json]` | Rex Tab 1 右侧分屏启动 TUI 看板（`--focus=false`）并拉起共享投递守护进程 |
 | `swarmctl rex-spawn --run ID --id M --role-group G --agent CLI [...] [--scrub-env] [--keep-env A,B] [--json]` | 按 `role_group` 派生 Rex Worker（首实例新开 Tab，第 2+ 同 Tab 交替分屏）；自动注入 `SWARMCTL` + `PATH` |
 | `swarmctl worker-wrap --run ID --id M --agent CLI [--model M] [--brief-file F] [--scrub-env] [--keep-env A,B]` | 输出 OSC 7501 状态灯、注入 `SWARMCTL` + `PATH`、拉起交互 CLI 并在退出时同步花名册 |
-| `swarmctl worktree create\|list\|landing-check\|remove --run ID [...] [--keep-pane] [--json]` | 管理隔离 git worktree（Rex/tmux/standalone）与失败关闭式落盘强检；remove 默认关闭存活 Worker pane（可用 `--keep-pane` 保留）并重试瞬时锁 |
+| `swarmctl worktree create\|list\|landing-check\|remove --run ID [...] [--json]` | 管理隔离 git worktree（Rex/tmux/standalone）与失败关闭式落盘强检；remove 不自动关窗格，遇瞬时目录占锁短重试并提示关闭占用终端 |
 | `swarmctl serve --run ID [--port 0] [--detach] [--idle-timeout 2h] [--no-t3-push] [--json]` | 启动本地 HTTP+SSE Web 看板与投递守护进程 |
 | `swarmctl tui --run ID` | 启动跨平台终端 TUI 看板 |
 | `swarmctl stop --run ID [--close-rex-panes] [--json]` | 优雅停机（校验进程实例身份）、更新 Run 完成态并可选关闭 Rex 窗格 |
@@ -173,10 +173,9 @@ agent-swarm/
 ├── LICENSE                     # MIT 许可证
 ├── design/
 │   ├── SPEC.md                 # 契约正本（CLI / Schema / 布局 / 安全护栏）
-│   ├── board-mockup.html       # 自包含 Web 看板设计稿（源自 Claude Artifact）
+│   ├── RESPONSIVE.md           # 响应式布局规范（Web 看板 + 终端 TUI）
 │   ├── board-preview.png       # 暗色宽屏 + 浅色窄栏视觉预览图
-│   ├── design-tokens.md        # Web CSS 与 Bubble Tea / Lipgloss 配色令牌
-│   └── artifact-meta.json      # Artifact 来源与核验记录
+│   └── design-tokens.md        # Web CSS 与 Bubble Tea / Lipgloss 配色令牌
 ├── references/                 # 按运行时按需加载的执行模板与协作规范
 │   ├── runtime-t3.md
 │   ├── runtime-rex.md

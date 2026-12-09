@@ -434,6 +434,9 @@ func AppendPost(runDir string, in PostInput) (*Post, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(in.Body) > MaxRecordBytes {
+		return nil, fmt.Errorf("post body size %d exceeds maximum %d bytes", len(in.Body), MaxRecordBytes)
+	}
 	body, redacted := RedactSecrets(in.Body)
 
 	var post *Post

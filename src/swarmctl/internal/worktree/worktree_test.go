@@ -1,11 +1,13 @@
 package worktree
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"agent-swarm/swarmctl/internal/store"
 )
@@ -145,5 +147,69 @@ func TestWorktreeRejectsMemberPathTraversal(t *testing.T) {
 		if _, err := Create(CreateOpts{RunDir: runDir, MemberID: bad}); err == nil {
 			t.Errorf("Create accepted member %q", bad)
 		}
+	}
+}
+
+func TestWorktreeRemoveRetryAndHint(t *testing.T) {
+	runDir, _, plan := newWorktreeRun(t)
+	if _, err := Create(CreateOpts{RunDir: runDir, MemberID: "impl-1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Transient lock clears on attempt 2.
+	attempts := 0
+	var sleeps []time.Duration
+	err := removeWithDeps(runDir, "impl-1", true, removeDeps{
+		gitRun: func(dir string, args ...string) (string, error) {
+			attempts++
+			if attempts == 1 {
+				return "fatal: directory is being used by another process", errors.New("exit status 128")
+			}
+			return "", nil
+		},
+		sleep:        func(d time.Duration) { sleeps = append(sleeps, d) },
+		maxAttempts:  3,
+		initialDelay: 200 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("expected retry success, got: %v", err)
+	}
+	if attempts != 2 || len(sleeps) != 1 || sleeps[0] != 200*time.Millisecond {
+		t.Fatalf("attempts=%d sleeps=%v", attempts, sleeps)
+	}
+
+	// Non-retryable error fails immediately without sleeping.
+	attempts = 0
+	sleeps = nil
+	err = removeWithDeps(runDir, "impl-1", true, removeDeps{
+		gitRun: func(dir string, args ...string) (string, error) {
+			attempts++
+			return "fatal: '/tmp/wt' is not a working tree", errors.New("exit status 128")
+		},
+		sleep:        func(d time.Duration) { sleeps = append(sleeps, d) },
+		maxAttempts:  3,
+		initialDelay: 200 * time.Millisecond,
+	})
+	if err == nil || attempts != 1 || len(sleeps) != 0 {
+		t.Fatalf("non-retryable failed wrongly: err=%v attempts=%d sleeps=%v", err, attempts, sleeps)
+	}
+
+	// Exhausted retries return a hint mentioning stop --close-rex-panes.
+	attempts = 0
+	sleeps = nil
+	err = removeWithDeps(runDir, "impl-1", true, removeDeps{
+		gitRun: func(dir string, args ...string) (string, error) {
+			attempts++
+			return "fatal: resource busy", errors.New("exit status 128")
+		},
+		sleep:        func(d time.Duration) { sleeps = append(sleeps, d) },
+		maxAttempts:  3,
+		initialDelay: 200 * time.Millisecond,
+	})
+	if err == nil || attempts != 3 || len(sleeps) != 2 {
+		t.Fatalf("exhausted retry: err=%v attempts=%d sleeps=%v", err, attempts, sleeps)
+	}
+	if !strings.Contains(err.Error(), "swarmctl stop --run "+plan.RunID+" --close-rex-panes") {
+		t.Fatalf("missing close-rex-panes hint in error: %v", err)
 	}
 }

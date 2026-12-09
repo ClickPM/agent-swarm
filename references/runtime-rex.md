@@ -177,6 +177,4 @@ swarmctl post --run "<RUN_ID>" --from coordinator --to all --tag done "<最终�
 swarmctl stop --run "<RUN_ID>" --json
 ```
 
-> 若用户希望收尾时一并关闭本次 Run 创建的看板分屏与 Worker 窗格，追加 `--close-rex-panes`：`swarmctl stop --run "<RUN_ID>" --close-rex-panes --json`。默认保留窗格以便用户事后复盘终端输出。`worktree remove` 仅在所有权被实证时关闭 Worker Rex block：花名册内引用唯一、不是 Coordinator/Board/调用者 block，且 `rex block inspect`/`call` 元数据匹配 worktree cwd 或 `swarm:<run>:<member>` 属主标记（Worker 启动时会通过 `SWARM_OWNER` 环境变量与终端标题写入该标记）；任何无法证实的情况一律保留窗格并向 stderr 发出提示（除非传 `--keep-pane`；Coordinator/Board block 永不自动关闭）。文件锁重试仅限明确的占用/锁定错误（如 `being used by another process`、`resource busy`、Windows 针对 worktree 内路径的 `unable to unlink ... Access is denied`），其余错误立即失败。
-
-> ⚠️ 已知局限：归属判定是启发式的（cwd / 标题 / 属主标记），尚未改为「创建时登记、只关登记过的窗格」。若你曾在 Worker 的 worktree 目录内手动开过 block，请传 `--keep-pane` 并手动关闭 Worker block。Windows 上 worktree 内的永久 `Access is denied`（ACL）仍可能被当作占用重试，最多多等约 4.5 秒后返回原错误。
+> 若用户希望收尾时一并关闭本次 Run 创建的看板分屏与 Worker 窗格，追加 `--close-rex-panes`：`swarmctl stop --run "<RUN_ID>" --close-rex-panes --json`。默认保留窗格以便用户事后复盘终端输出。`worktree remove` 只负责删除 git worktree，绝不自动关闭任何终端窗格；若目录正被刚退出的进程短暂占用，会短重试 3 次，仍失败时直接提示先关闭占用目录的窗格（或先执行 `swarmctl stop --run <RUN_ID> --close-rex-panes`）。

@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"agent-swarm/swarmctl/internal/router"
 	"agent-swarm/swarmctl/internal/store"
 )
 
@@ -564,22 +563,9 @@ func LandingCheck(runDir, memberID, baseRef string) (*LandingReport, error) {
 	return report, nil
 }
 
-type RemoveOpts struct {
-	RunDir   string
-	MemberID string
-	Force    bool
-	KeepPane bool
-}
-
 type removeDeps struct {
 	gitRun       func(dir string, args ...string) (string, error)
 	sleep        func(time.Duration)
-	rexInspect   func(blockID string) (router.RexBlockMeta, bool)
-	rexClose     func(blockIDs []string) error
-	tmuxInspect  func(paneID string) (router.TmuxPaneMeta, bool)
-	tmuxClose    func(paneID string) error
-	envGet       func(string) string
-	warn         func(string)
 	maxAttempts  int
 	initialDelay time.Duration
 }
@@ -588,244 +574,44 @@ func defaultRemoveDeps() removeDeps {
 	return removeDeps{
 		gitRun:       git,
 		sleep:        time.Sleep,
-		rexInspect:   router.RexInspectBlock,
-		rexClose:     router.RexCloseBlocks,
-		tmuxInspect:  router.TmuxInspectPane,
-		tmuxClose:    router.TmuxClosePane,
-		envGet:       os.Getenv,
-		warn:         func(msg string) { fmt.Fprintf(os.Stderr, "swarmctl: %s\n", msg) },
-		maxAttempts:  5,
-		initialDelay: 300 * time.Millisecond,
+		maxAttempts:  3,
+		initialDelay: 200 * time.Millisecond,
 	}
 }
 
-// maybeCloseOwnedPane closes the member's runtime pane only when ownership is
-// empirically proven. Any doubt fails closed: the pane is preserved and a hint
-// is emitted through deps.warn.
-func maybeCloseOwnedPane(plan *store.Plan, roster *store.Roster, rosterErr error, id, wtPath string, deps removeDeps) {
-	emitWarn := func(msg string) {
-		if deps.warn != nil {
-			deps.warn(msg)
-		}
-	}
-	if rosterErr != nil || roster == nil {
-		if plan.Runtime == "rex" || plan.Runtime == "tmux" {
-			emitWarn(fmt.Sprintf("worktree remove: roster for run %s could not be loaded; skipping %s pane cleanup for @%s (close it manually or use swarmctl stop --close-rex-panes)", plan.RunID, plan.Runtime, id))
-		}
-		return
-	}
-	var m *store.Member
-	for i := range roster.Members {
-		if roster.Members[i].ID == id {
-			m = &roster.Members[i]
-			break
-		}
-	}
-	if m == nil {
-		return
-	}
-	ownerTag := fmt.Sprintf("swarm:%s:%s", plan.RunID, id)
-	isolatedWT := wtPath != "" && !samePath(wtPath, plan.ProjectDir)
-
-	if id == "coordinator" || m.RoleGroup == "coordinator" {
-		target := ""
-		switch plan.Runtime {
-		case "rex":
-			target = m.RexBlockID
-		case "tmux":
-			target = m.TmuxPaneID
-		}
-		if target != "" {
-			emitWarn(fmt.Sprintf("worktree remove: @%s is a coordinator; preserving %s pane %s", id, plan.Runtime, target))
-		}
-		return
-	}
-
-	switch plan.Runtime {
-	case "rex":
-		blockID := m.RexBlockID
-		if blockID == "" {
-			return
-		}
-		envBlock := ""
-		if deps.envGet != nil {
-			envBlock = deps.envGet("REX_BLOCK")
-		}
-		if blockID == plan.CoordBlockID || blockID == plan.BoardBlockID || (envBlock != "" && blockID == envBlock) {
-			emitWarn(fmt.Sprintf("worktree remove: rex block %s is a protected coordinator/board/caller block; preserving pane", blockID))
-			return
-		}
-		refs := 0
-		for _, other := range roster.Members {
-			if other.RexBlockID == blockID {
-				refs++
-			}
-		}
-		if refs != 1 {
-			emitWarn(fmt.Sprintf("worktree remove: rex block %s is shared across %d roster entries; preserving pane", blockID, refs))
-			return
-		}
-		if deps.rexInspect == nil {
-			emitWarn(fmt.Sprintf("worktree remove: cannot verify rex block %s ownership; preserving pane", blockID))
-			return
-		}
-		meta, ok := deps.rexInspect(blockID)
-		if !ok {
-			emitWarn(fmt.Sprintf("worktree remove: unable to verify rex block %s ownership via rex CLI; preserving pane (close it manually or use swarmctl stop --close-rex-panes)", blockID))
-			return
-		}
-		if meta.BlockID != "" && meta.BlockID != blockID {
-			emitWarn(fmt.Sprintf("worktree remove: rex block %s resolved to different block %s; preserving pane", blockID, meta.BlockID))
-			return
-		}
-		if (strings.HasPrefix(meta.Title, "swarm:") && meta.Title != ownerTag) || (strings.HasPrefix(meta.Label, "swarm:") && meta.Label != ownerTag) {
-			emitWarn(fmt.Sprintf("worktree remove: rex block %s belongs to a different swarm run/member; preserving pane", blockID))
-			return
-		}
-		tagMatch := meta.Title == ownerTag || meta.Label == ownerTag
-		cwdMatch := false
-		if isolatedWT {
-			for _, c := range meta.CWDs {
-				if c != "" && pathUnder(c, wtPath) {
-					cwdMatch = true
-					break
-				}
-			}
-		}
-		if !tagMatch && !cwdMatch {
-			emitWarn(fmt.Sprintf("worktree remove: rex block %s metadata does not match worktree path or owner tag; preserving pane", blockID))
-			return
-		}
-		if deps.rexClose != nil {
-			_ = deps.rexClose([]string{blockID})
-		}
-	case "tmux":
-		paneID := m.TmuxPaneID
-		if paneID == "" {
-			return
-		}
-		envPane := ""
-		if deps.envGet != nil {
-			envPane = deps.envGet("TMUX_PANE")
-		}
-		if paneID == plan.CoordBlockID || paneID == plan.BoardBlockID || (envPane != "" && paneID == envPane) {
-			emitWarn(fmt.Sprintf("worktree remove: tmux pane %s is a protected coordinator/board/caller pane; preserving pane", paneID))
-			return
-		}
-		refs := 0
-		for _, other := range roster.Members {
-			if other.TmuxPaneID == paneID {
-				refs++
-			}
-		}
-		if refs != 1 {
-			emitWarn(fmt.Sprintf("worktree remove: tmux pane %s is shared across %d roster entries; preserving pane", paneID, refs))
-			return
-		}
-		if deps.tmuxInspect == nil {
-			emitWarn(fmt.Sprintf("worktree remove: cannot verify tmux pane %s ownership; preserving pane", paneID))
-			return
-		}
-		meta, ok := deps.tmuxInspect(paneID)
-		if !ok {
-			emitWarn(fmt.Sprintf("worktree remove: unable to verify tmux pane %s ownership; preserving pane", paneID))
-			return
-		}
-		if meta.PaneID != paneID {
-			emitWarn(fmt.Sprintf("worktree remove: tmux pane %s resolved to different pane %s; preserving pane", paneID, meta.PaneID))
-			return
-		}
-		if (meta.SwarmOwner != "" && meta.SwarmOwner != ownerTag) || (strings.HasPrefix(meta.Title, "swarm:") && meta.Title != ownerTag) {
-			emitWarn(fmt.Sprintf("worktree remove: tmux pane %s belongs to a different swarm run/member; preserving pane", paneID))
-			return
-		}
-		tagMatch := meta.SwarmOwner == ownerTag || meta.Title == ownerTag
-		cwdMatch := isolatedWT && ((meta.CurrentPath != "" && pathUnder(meta.CurrentPath, wtPath)) || (meta.StartPath != "" && pathUnder(meta.StartPath, wtPath)))
-		if !tagMatch && !cwdMatch {
-			emitWarn(fmt.Sprintf("worktree remove: tmux pane %s path/marker does not match worktree or owner tag; preserving pane", paneID))
-			return
-		}
-		if deps.tmuxClose != nil {
-			_ = deps.tmuxClose(paneID)
-		}
-	}
+func isNonRetryableRemoveError(out string) bool {
+	lower := strings.ToLower(out)
+	return strings.Contains(lower, "is not a working tree") ||
+		strings.Contains(lower, "contains modified or untracked files")
 }
 
 // Remove removes a worktree, refusing when dirty or when status cannot be
-// determined unless force is supplied.
+// determined unless force is supplied. It never closes terminal panes; brief
+// directory-lock failures are retried a few times before returning a hint.
 func Remove(runDir, memberID string, force bool) error {
-	return RemoveWithOpts(RemoveOpts{RunDir: runDir, MemberID: memberID, Force: force})
+	return removeWithDeps(runDir, memberID, force, defaultRemoveDeps())
 }
 
-// RemoveWithOpts removes a worktree after best-effort cleanup of its live
-// worker pane, retrying transient directory locks with exponential backoff.
-func RemoveWithOpts(opts RemoveOpts) error {
-	return removeWithDeps(opts, defaultRemoveDeps())
-}
-
-func isWorktreeLockError(err error, out, wtPath string) bool {
-	errText := ""
-	if err != nil {
-		errText = err.Error()
-	}
-	text := strings.ToLower(out + " " + errText)
-	for _, needle := range []string{
-		"being used by another process",
-		"used by another process",
-		"sharing violation",
-		"lock violation",
-		"resource busy",
-		"ebusy",
-		"text file busy",
-		"etxtbsy",
-	} {
-		if strings.Contains(text, needle) {
-			return true
-		}
-	}
-	// Windows: "Access is denied" only counts as a transient occupancy lock when
-	// git failed to unlink/remove a path inside the worktree being removed.
-	if strings.Contains(text, "access is denied") {
-		unlinkish := false
-		for _, needle := range []string{"unable to unlink", "unable to remove", "failed to delete", "cannot remove directory"} {
-			if strings.Contains(text, needle) {
-				unlinkish = true
-				break
-			}
-		}
-		if unlinkish && wtPath != "" {
-			normWT := strings.ToLower(strings.ReplaceAll(wtPath, "\\", "/"))
-			normCanon := strings.ToLower(strings.ReplaceAll(canonicalPath(wtPath), "\\", "/"))
-			normText := strings.ReplaceAll(text, "\\", "/")
-			if strings.Contains(normText, normWT) || (normCanon != normWT && strings.Contains(normText, normCanon)) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func removeWithDeps(opts RemoveOpts, deps removeDeps) error {
+func removeWithDeps(runDir, memberID string, force bool, deps removeDeps) error {
 	if deps.maxAttempts <= 0 {
-		deps.maxAttempts = 5
+		deps.maxAttempts = 3
 	}
 	if deps.initialDelay <= 0 {
-		deps.initialDelay = 300 * time.Millisecond
+		deps.initialDelay = 200 * time.Millisecond
 	}
-	plan, err := store.LoadPlan(opts.RunDir)
+	plan, err := store.LoadPlan(runDir)
 	if err != nil {
 		return err
 	}
 	if err := store.ValidateRunID(plan.RunID); err != nil {
 		return err
 	}
-	id := store.NormalizeID(opts.MemberID)
+	id := store.NormalizeID(memberID)
 	if err := validateMemberID(id); err != nil {
 		return err
 	}
 	wtPath := ""
-	roster, rosterErr := store.LoadRoster(opts.RunDir)
-	if rosterErr == nil {
+	if roster, err := store.LoadRoster(runDir); err == nil {
 		for _, m := range roster.Members {
 			if m.ID == id {
 				wtPath = m.WorktreePath
@@ -835,7 +621,7 @@ func removeWithDeps(opts RemoveOpts, deps removeDeps) error {
 	if wtPath == "" {
 		wtPath = store.WorktreePath(plan.ProjectSlug, plan.RunID, id)
 	}
-	if !opts.Force {
+	if !force {
 		out, err := gitBytes(wtPath, "status", "--porcelain=v1", "-z", "--untracked-files=all")
 		if err != nil {
 			return fmt.Errorf("cannot verify worktree status; use --force to remove anyway: %w: %s", err, strings.TrimSpace(string(out)))
@@ -844,35 +630,27 @@ func removeWithDeps(opts RemoveOpts, deps removeDeps) error {
 			return errors.New("worktree is dirty; use --force to remove anyway")
 		}
 	}
-	if !opts.KeepPane {
-		maybeCloseOwnedPane(plan, roster, rosterErr, id, wtPath, deps)
-	}
 	args := []string{"worktree", "remove"}
-	if opts.Force {
+	if force {
 		args = append(args, "--force")
 	}
 	args = append(args, "--", wtPath)
-	var out string
-	var removeErr error
 	for attempt := 1; attempt <= deps.maxAttempts; attempt++ {
-		out, removeErr = deps.gitRun(plan.ProjectDir, args...)
+		out, removeErr := deps.gitRun(plan.ProjectDir, args...)
 		if removeErr == nil {
 			break
 		}
-		if !isWorktreeLockError(removeErr, out, wtPath) {
+		if isNonRetryableRemoveError(out) {
 			return fmt.Errorf("git worktree remove: %v: %s", removeErr, out)
 		}
 		if attempt == deps.maxAttempts {
-			return fmt.Errorf("git worktree remove failed after %d attempts due to a transient file lock: %v: %s; close any terminal or pane occupying the worktree directory (for example: swarmctl stop --run %s --close-rex-panes) and retry", deps.maxAttempts, removeErr, out, plan.RunID)
+			return fmt.Errorf("git worktree remove failed after %d attempts: %v: %s; close any terminal or pane occupying the worktree directory (for example: swarmctl stop --run %s --close-rex-panes) and retry", deps.maxAttempts, removeErr, out, plan.RunID)
 		}
 		if deps.sleep != nil {
 			deps.sleep(deps.initialDelay << (attempt - 1))
 		}
 	}
-	if removeErr != nil {
-		return fmt.Errorf("git worktree remove: %v: %s", removeErr, out)
-	}
-	_, err = store.UpdateRoster(opts.RunDir, func(roster *store.Roster) error {
+	_, err = store.UpdateRoster(runDir, func(roster *store.Roster) error {
 		for i := range roster.Members {
 			if roster.Members[i].ID == id {
 				roster.Members[i].WorktreePath = ""

@@ -99,7 +99,7 @@ swarmctl roster add --run "<RUN_ID>" ... --json
 在向用户宣告完成或清理任何工作区之前，**必须执行落盘检查（Landing Check）**：
 
 1. **验收工作区状态**：
-   - Rex / tmux / standalone：运行 `swarmctl worktree landing-check --run <RUN_ID> --json`，确认所有分支干净、无遗漏未提交改动、合并无冲突后，再合入主分支并执行 `swarmctl worktree remove`（仅在所有权实证后关闭对应 Rex/tmux 窗格，否则保留并提示；文件锁重试仅限明确占用错误）。
+   - Rex / tmux / standalone：运行 `swarmctl worktree landing-check --run <RUN_ID> --json`，确认所有分支干净、无遗漏未提交改动、合并无冲突后，先关闭占用该目录的 Worker 窗格（或统一执行 `swarmctl stop --run <RUN_ID> --close-rex-panes`），再执行 `swarmctl worktree remove`（不自动关窗格，遇瞬时目录占锁会短重试并给出提示）。
    - T3：确认所有 `worktree` delegate 的提交/改动已审阅并妥善合入或移交；若使用了 Persistent 模式，收尾时用 `t3_thread_organize(action: "archive")` 归档角色线程。
 2. **发终态帖并停机**：
    ```bash
@@ -125,7 +125,7 @@ swarmctl roster add --run "<RUN_ID>" ... --json
 | `swarmctl rex-layout --run ID [--coord-block B] [--ratio 45] [--json]` | Rex Tab 1 右侧分屏运行 TUI 看板（`--focus=false`） |
 | `swarmctl rex-spawn --run ID --id M --role-group G --agent CLI [--model M] [--cwd DIR] [--brief-file F] [--scrub-env] [--keep-env A,B] [--json]` | Rex 角色分组 Tab 派生 Worker（首实例建 Tab，2+ 同 Tab 分屏；自动注入 `SWARMCTL`+`PATH`） |
 | `swarmctl worker-wrap --run ID --id M --agent CLI [--model M] [--brief-file F] [--scrub-env] [--keep-env A,B]` | 输出 OSC 7501 状态灯、运行交互 CLI、注入 `SWARMCTL`+`PATH` 并在退出时更新花名册 |
-| `swarmctl worktree create\|list\|landing-check\|remove --run ID [...] [--keep-pane] [--json]` | 管理隔离 git worktree（仅 Rex/tmux/standalone）与落盘审计；remove 自动关存活 Worker pane 并重试瞬时锁 |
+| `swarmctl worktree create\|list\|landing-check\|remove --run ID [...] [--json]` | 管理隔离 git worktree（仅 Rex/tmux/standalone）与落盘审计；remove 不自动关窗格，遇瞬时锁短重试并提示关闭占用终端 |
 | `swarmctl serve --run ID [--port 0] [--detach] [--idle-timeout 2h] [--no-t3-push] [--json]` | 启动本地 HTTP+SSE Web 看板与投递守护进程 |
 | `swarmctl tui --run ID` | 启动终端 TUI 看板（`b` 广播、`m` 纠偏、`o` 跳转 Rex Tab、`g` 拓扑、`f` 跟随、`p` 过滤） |
 | `swarmctl stop --run ID [--close-rex-panes] [--json]` | 优雅停止守护进程并标记 Run 完成 |

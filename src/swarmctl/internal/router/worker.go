@@ -313,16 +313,6 @@ func WorkerWrap(opts WorkerWrapOpts) int {
 	setStatus("working")
 	EmitOSC7501(os.Stdout, "working", id, "")
 
-	if plan, err := store.LoadPlan(opts.RunDir); err == nil && plan.RunID != "" {
-		ownerTag := fmt.Sprintf("swarm:%s:%s", plan.RunID, id)
-		fmt.Fprintf(os.Stdout, "\x1b]2;%s\x1b\\", stripControl(ownerTag))
-		if os.Getenv("TMUX") != "" {
-			if pane := os.Getenv("TMUX_PANE"); pane != "" && validateRexID(pane) == nil {
-				_ = exec.Command("tmux", "set-option", "-p", "-t", pane, "@swarm_owner", ownerTag).Run()
-			}
-		}
-	}
-
 	argv, err := BuildAgentCmdWithOpts(opts.Agent, opts.Model, prompt, opts.DshProfile, opts.ExtraArgs)
 	if err != nil {
 		if knownAgent(opts.Agent) {
