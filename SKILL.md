@@ -69,7 +69,7 @@ swarmctl roster add --run "<RUN_ID>" ... --json
 严格遵循 Step 0 读入的 `references/runtime-*.md`，核心差异速览：
 
 - **T3 Code (`references/runtime-t3.md`)**：
-  - 看板：`swarmctl serve --run <RUN_ID> --detach --json` 启动本地 HTTP+SSE 看板（绑定 `127.0.0.1` + 32 字节随机 `token` + `Host`/`Origin` 校验），并用 `preview_open({ target: { kind: "environment-port", port, path: "/?run=<RUN_ID>&token=<TOK>" }, open: true })` 在 T3 侧栏打开并保持开启。打开后明确提醒用户点击 Preview 右上角 **“Take Control” /「接管控制」**（Agent 控制的 Preview 固定 `1280×800` 模拟视口，`preview_resize` 不会传到页面；不要循环调用）。看板支持 `layout=auto|portrait|landscape` URL 参数（默认 `auto`）与页面头部布局切换按钮。**内联 `html_render` 不是蜂群看板**，留给 Coordinator 在需要时渲染最终结果图表。
+  - 看板：`swarmctl serve --run <RUN_ID> --detach --json` 启动本地 HTTP+SSE 看板（绑定 `127.0.0.1` + 32 字节随机 `token` + `Host`/`Origin` 校验），并用 `preview_open({ target: { kind: "environment-port", port, path: "/?run=<RUN_ID>&token=<TOK>" }, open: true })` 在 T3 侧栏打开并保持开启。打开后明确提醒用户点击 Preview 右上角 **“Take Control” /「接管控制」**（处于「智能体在操作」状态时 T3 Preview 使用压缩截屏流会导致画面发糊，点击接管后恢复原生高分渲染并自适应面板宽度；不要循环调用 `preview_resize`）。看板支持 `layout=auto|portrait|landscape` URL 参数（默认 `auto`）与页面头部布局切换按钮。**内联 `html_render` 不是蜂群看板**，留给 Coordinator 在需要时渲染最终结果图表。
   - 执行模式：默认 **Wave 模式**（`delegate_task(mode: "async", isolation: "shared"|"worktree")`）；**仅当用户明确要求**给角色开持久化/可交互线程时，才启用 **Persistent 模式**（`t3_thread_launch` + `t3_thread_send` + `t3_thread_wait`）。
   - **T3 严禁手工执行 `swarmctl worktree`**——子工作树统一交由 T3 原生 `isolation: "worktree"` 或 `workspaceStrategy` 管理。跨仓库任务注意：本地 `delegate_task` 只在当前线程项目目录运行，Brief 必须使用绝对路径并明确提醒 Worker 先 `cd <target-repo-abs-path>` 再执行 shell 命令，不得误改默认仓库。
 - **Rex Terminal (`references/runtime-rex.md`)**：

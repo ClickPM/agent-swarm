@@ -62,7 +62,7 @@ swarmctl serve --run "<RUN_ID>" --detach --json
 
 > **保持开启**：蜂群运行期间**不要关闭**这个侧栏看板标签页，用户需要持续用它观测进度与发送广播。
 >
-> **务必提醒用户接管 Preview**：`preview_open` 打开侧栏看板后，立即明确告诉用户点击 Preview 侧栏右上角的 **“Take Control” /「接管控制」**。Agent 控制的 Preview 标签页以固定 `1280×800` 模拟视口渲染，且 `preview_resize` 不会传播到页面本身——不要反复调用 `preview_resize`。看板 URL 支持 `layout=auto|portrait|landscape` 查询参数（默认 `auto`），页面头部也提供布局切换按钮。
+> **务必提醒用户接管 Preview（像素级清晰渲染）**：`preview_open` 打开侧栏看板后，立即明确告诉用户点击 Preview 侧栏右上角的 **“Take Control” /「接管控制」**。当面板仍处于 **「智能体在操作」** 状态时，T3 Preview 通过有损压缩截屏流（CDP screencast）回传画面，文字与细节会明显发糊，且视口可能固定在模拟尺寸（`preview_resize` 不会传播到页面本身，不要反复调用）。点击 **「接管控制」** 后会立即切换为原生高分交互渲染并自适应面板宽度；若经由跨机 Linked Environment 远程查看，也可直接在本地浏览器打开看板 URL 获得原生 2× Retina 清晰度。看板 URL 支持 `layout=auto|portrait|landscape` 查询参数（默认 `auto`），页面头部也提供布局切换按钮。
 
 ---
 

@@ -17,21 +17,21 @@ Requires `light-dark()` (Chromium 123+, Safari 17.5+). T3's Electron and Rex's W
 
 | Token | Light | Dark | Use |
 |---|---|---|---|
-| `--bg` | `#fbfbfc` | `#0b0c0e` | page ground, textarea |
-| `--bg-1` | `#ffffff` | `#111215` | header, tabs, rail, cards, composer |
-| `--bg-2` | `#f3f4f6` | `#17191d` | chips, group headers, hover |
-| `--bg-3` | `#e9ebee` | `#1f2227` | pressed pill, progress track |
-| `--line` | `#e3e5e9` | `#24272d` | hairlines |
-| `--line-2` | `#d3d6dc` | `#30343b` | control borders, graph edges |
-| `--fg` | `#16181c` | `#e7e9ec` | primary text |
-| `--fg-2` | `#4d545e` | `#a6adb8` | secondary text |
-| `--fg-3` | `#69707b` | `#7f8794` | meta, `#seq`, timestamps (≥4.5:1 on `--bg`) |
-| `--accent` | `#4f5bd5` | `#8b95ff` | active tab, Follow, Send, `working`, graph highlight |
-| `--accent-ink` | `#ffffff` | `#0b0c0e` | text on accent |
-| `--code` | `#f6f7f9` | `#0e0f12` | `<pre>` ground |
-| `--ok` | `#178a4c` | `#4ade80` | `done`, diff `+`, Live, delivered |
-| `--warn` | `#a85f00` | `#fbbf24` | `blocked`, broadcast banner, `@all` chip |
-| `--bad` | `#cc2b2b` | `#f87171` | `error`, `blocker`, diff `-`, ownership conflict |
+| `--bg` | `#fbfbfc` | `#0c0d10` | page ground, textarea |
+| `--bg-1` | `#ffffff` | `#13151a` | header, tabs, rail, cards, composer |
+| `--bg-2` | `#f2f4f7` | `#1b1e25` | chips, group headers, member cells, hover |
+| `--bg-3` | `#e6e9ef` | `#242832` | pressed pill, progress track |
+| `--line` | `#dde1e8` | `#282d37` | crisp 1px hairlines |
+| `--line-2` | `#c7cdd8` | `#39404f` | control borders, chip outlines, graph edges |
+| `--fg` | `#111318` | `#eef0f4` | primary text |
+| `--fg-2` | `#454c57` | `#b2bac7` | secondary text |
+| `--fg-3` | `#626a76` | `#8790a0` | meta, `#seq`, timestamps (≥5:1 on `--bg`) |
+| `--accent` | `#4c58d4` | `#8f9aff` | active tab, Follow, Send, `working`, graph highlight |
+| `--accent-ink` | `#ffffff` | `#0c0d10` | text on accent |
+| `--code` | `#f5f7fa` | `#0f1116` | `<pre>` ground |
+| `--ok` | `#15803d` | `#4ade80` | `done`, diff `+`, Live, delivered |
+| `--warn` | `#a15c00` | `#fbbf24` | `blocked`, broadcast banner, `@all` chip |
+| `--bad` | `#c82828` | `#f87171` | `error`, `blocker`, diff `-`, ownership conflict |
 
 ### Role-group hues (`--hue-N`, graph node fill + chip dot)
 
@@ -68,18 +68,20 @@ All motion is disabled under `prefers-reduced-motion`.
 
 ## Typography
 
-No web fonts; system stacks only (zero network).
+No web fonts; system stacks with explicit CJK crisp-hinting fallbacks only (zero network). All font sizes are locked to integer CSS pixels (`11/12/13/14px`) with `font-synthesis: none` and crisp grayscale font smoothing (`-webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale`) so light-on-dark strokes stay true-weight without CoreText bloom. All inline SVG icons render at `1:1` viewBox-to-CSS pixel scale (`12×12`, `16×16`, `20×20`).
 
-- `--sans`: `ui-sans-serif, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, Roboto, "Helvetica Neue", sans-serif`
-- `--mono`: `ui-monospace, "SF Mono", SFMono-Regular, "JetBrains Mono", Menlo, Consolas, "Liberation Mono", monospace`
+- `--sans`: `-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei UI", "Noto Sans CJK SC", ui-sans-serif, system-ui, Roboto, "Helvetica Neue", sans-serif`
+- `--mono`: `"SF Mono", ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Consolas, "PingFang SC", "Microsoft YaHei UI", "Liberation Mono", monospace`
 
 | Role | Size / weight |
 |---|---|
-| Body, post text | 13.5px / 1.5 sans |
+| Body, post text | 14px / 1.55 sans |
 | Header title | 14px 600 |
-| Overview goal | clamp(20px, 3.4vw, 26px) 650, -0.015em |
-| `@id`, model, `#seq`, time, tags, chips | 11.5–13px mono |
-| Code / diff | 12px / 1.55 mono |
+| Overview goal | clamp(20px, 3.2vw, 26px) 650, -0.015em |
+| Tabs, controls, inline code/mentions | 13px sans / mono |
+| `@id`, model, `#seq`, time, tags, chips | 12px mono |
+| Code / diff | 12px / 1.6 mono |
+| Keyboard hints, compact graph labels | 11px mono |
 
 Mono is reserved for machine identifiers (`@id`, `#seq`, branches, models, tags, timestamps, code); prose stays sans.
 
