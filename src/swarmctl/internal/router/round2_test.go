@@ -377,3 +377,83 @@ func TestRound2TmuxSendUsesReadinessInternally(t *testing.T) {
 		t.Fatalf("tmuxSend bypassed readiness: %v", err)
 	}
 }
+
+func TestRexCoalescerRetriesOnBusyAndCoalesces(t *testing.T) {
+	c := NewRexCoalescer()
+	c.window = 15 * time.Millisecond
+	c.retryWindow = 20 * time.Millisecond
+	c.maxRetries = 10
+	c.SetRetryOnBusy(true)
+	c.onError = nil
+
+	var mu sync.Mutex
+	attempts := 0
+	var delivered []string
+	done := make(chan struct{}, 1)
+
+	c.sendFn = func(blockID, line string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		attempts++
+		if attempts <= 2 {
+			return fmt.Errorf("%w: target readiness unconfirmed (not idle): rex block %s state is working", ErrRexBlockBusy, blockID)
+		}
+		delivered = append(delivered, line)
+		select {
+		case done <- struct{}{}:
+		default:
+		}
+		return nil
+	}
+
+	c.EnqueuePost("block-1", "run-1", &store.Post{Seq: 2, From: "impl-1", To: []string{"coordinator"}})
+	// Arrive during the retry window and ensure both posts coalesce into #2-#3.
+	time.Sleep(25 * time.Millisecond)
+	c.EnqueuePost("block-1", "run-1", &store.Post{Seq: 3, From: "impl-2", To: []string{"coordinator"}})
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for busy retry delivery; lastErr=%q", c.LastError("block-1"))
+	}
+
+	mu.Lock()
+	got := append([]string(nil), delivered...)
+	mu.Unlock()
+	if len(got) != 1 || !strings.Contains(got[0], "#2-#3") || !strings.Contains(got[0], "--since 1") {
+		t.Fatalf("unexpected coalesced retry delivery: %v", got)
+	}
+	if errMsg := c.LastError("block-1"); errMsg != "" {
+		t.Fatalf("expected lastErr cleared after retry success, got %q", errMsg)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
+
+func TestRexRouterRetryOnBusyOnlyRetriesWorking(t *testing.T) {
+	installMockRex(t)
+	runDir, plan := setupRexDeliveryRun(t)
+
+	// Working block is queued when RetryOnBusy is enabled.
+	writeRexStatusJSON(t, `{"records":[{"state":"working","app":"pi"}]}`)
+	r := New(runDir, plan.Runtime, false, "")
+	r.SetRetryOnBusy(true)
+	r.coalescer.window = 500 * time.Millisecond
+	res := r.Deliver(context.Background(), &store.Post{Seq: 2, From: "human", To: []string{"impl-1"}, Tag: "broadcast", Body: "hi"})
+	if res.Mode != "rex_send" || !res.OK || !res.Queued || res.Status != "queued" {
+		t.Fatalf("working delivery with retryOnBusy = %+v, want queued rex_send", res)
+	}
+	// Closing must stop pending timers cleanly without hanging.
+	_ = r.Close()
+
+	// Blocked/error states must still be rejected immediately even with RetryOnBusy enabled.
+	writeRexStatusJSON(t, `{"records":[{"state":"blocked","app":"pi"}]}`)
+	r2 := New(runDir, plan.Runtime, false, "")
+	r2.SetRetryOnBusy(true)
+	res2 := r2.Deliver(context.Background(), &store.Post{Seq: 3, From: "human", To: []string{"impl-1"}, Tag: "broadcast", Body: "hi"})
+	if res2.Mode != "board_only" || res2.OK || res2.Queued {
+		t.Fatalf("blocked delivery with retryOnBusy = %+v, want rejected board_only", res2)
+	}
+	_ = r2.Close()
+}

@@ -31,9 +31,10 @@ type queuedNotice struct {
 }
 
 type rexQueue struct {
-	gen   uint64
-	items []queuedNotice
-	timer *time.Timer
+	gen     uint64
+	items   []queuedNotice
+	retries int
+	timer   *time.Timer
 }
 
 type rexSendOp struct {
@@ -41,27 +42,47 @@ type rexSendOp struct {
 	err  error
 }
 
+// ErrRexBlockBusy marks a transient "working" state where the target agent is
+// alive and active; long-lived daemons can safely re-queue and retry once it
+// transitions to "done" or "idle".
+var ErrRexBlockBusy = errors.New("rex block busy")
+
 type RexCoalescer struct {
-	mu       sync.Mutex
-	closed   bool
-	queues   map[string]*rexQueue
-	sendMu   map[string]*sync.Mutex
-	lastErrs map[string]string
-	inflight map[*rexSendOp]struct{}
-	wg       sync.WaitGroup
-	window   time.Duration
-	nextGen  uint64
-	sendFn   func(blockID, line string) error
-	onError  func(blockID string, err error)
+	mu           sync.Mutex
+	closed       bool
+	queues       map[string]*rexQueue
+	sendMu       map[string]*sync.Mutex
+	lastErrs     map[string]string
+	inflight     map[*rexSendOp]struct{}
+	wg           sync.WaitGroup
+	window       time.Duration
+	retryOnBusy  bool
+	retryWindow  time.Duration
+	maxRetries   int
+	nextGen      uint64
+	sendFn       func(blockID, line string) error
+	onError      func(blockID string, err error)
 }
 
 func NewRexCoalescer() *RexCoalescer {
 	return &RexCoalescer{
-		queues: map[string]*rexQueue{}, sendMu: map[string]*sync.Mutex{}, lastErrs: map[string]string{}, inflight: map[*rexSendOp]struct{}{}, window: 2 * time.Second,
+		queues:      map[string]*rexQueue{},
+		sendMu:      map[string]*sync.Mutex{},
+		lastErrs:    map[string]string{},
+		inflight:    map[*rexSendOp]struct{}{},
+		window:      2 * time.Second,
+		retryWindow: 3 * time.Second,
+		maxRetries:  200, // ~10 minutes at 3s intervals for long agent turns
 		onError: func(blockID string, err error) {
 			fmt.Fprintf(os.Stderr, "swarmctl: rex delivery to %s failed: %v\n", blockID, err)
 		},
 	}
+}
+
+func (c *RexCoalescer) SetRetryOnBusy(enabled bool) {
+	c.mu.Lock()
+	c.retryOnBusy = enabled
+	c.mu.Unlock()
 }
 
 func (c *RexCoalescer) send(blockID, line string) error {
@@ -109,11 +130,12 @@ func (c *RexCoalescer) enqueueNotice(blockID string, item queuedNotice) {
 	c.nextGen++
 	q.gen = c.nextGen
 	q.items = append(q.items, item)
+	q.retries = 0
 	if q.timer != nil {
 		q.timer.Stop()
 	}
 	gen := q.gen
-	q.timer = time.AfterFunc(c.window, func() { _ = c.flushGen(blockID, gen) })
+	q.timer = time.AfterFunc(c.window, func() { _ = c.flushGen(blockID, gen, true) })
 	c.mu.Unlock()
 }
 
@@ -149,7 +171,7 @@ func formatCoalescedNotice(items []queuedNotice) string {
 	return WakeLineRange(runID, minSeq, maxSeq, last.from, last.to)
 }
 
-func (c *RexCoalescer) flushGen(blockID string, expectedGen uint64) (err error) {
+func (c *RexCoalescer) flushGen(blockID string, expectedGen uint64, allowRetry bool) (err error) {
 	c.mu.Lock()
 	q, ok := c.queues[blockID]
 	if !ok || (expectedGen != 0 && q.gen != expectedGen) {
@@ -164,6 +186,16 @@ func (c *RexCoalescer) flushGen(blockID string, expectedGen uint64) (err error) 
 	c.inflight[op] = struct{}{}
 	delete(c.queues, blockID)
 	items := append([]queuedNotice(nil), q.items...)
+	retries := q.retries
+	retryEnabled := allowRetry && c.retryOnBusy && !c.closed
+	retryDelay := c.retryWindow
+	if retryDelay <= 0 {
+		retryDelay = 3 * time.Second
+	}
+	maxRetries := c.maxRetries
+	if maxRetries <= 0 {
+		maxRetries = 200
+	}
 	sendMu, ok := c.sendMu[blockID]
 	if !ok {
 		sendMu = &sync.Mutex{}
@@ -186,6 +218,32 @@ func (c *RexCoalescer) flushGen(blockID string, expectedGen uint64) (err error) 
 	sendMu.Lock()
 	err = c.send(blockID, notice)
 	sendMu.Unlock()
+
+	if err != nil && retryEnabled && errors.Is(err, ErrRexBlockBusy) && retries < maxRetries {
+		c.mu.Lock()
+		if !c.closed {
+			nq, exists := c.queues[blockID]
+			if !exists {
+				nq = &rexQueue{}
+				c.queues[blockID] = nq
+			}
+			// Preserve chronological order: failed items first, then any newly arrived items.
+			nq.items = append(items, nq.items...)
+			nq.retries = retries + 1
+			c.nextGen++
+			nq.gen = c.nextGen
+			if nq.timer != nil {
+				nq.timer.Stop()
+			}
+			gen := nq.gen
+			nq.timer = time.AfterFunc(retryDelay, func() { _ = c.flushGen(blockID, gen, true) })
+			c.lastErrs[blockID] = fmt.Sprintf("waiting for target to finish (retry %d/%d): %v", nq.retries, maxRetries, err)
+			c.mu.Unlock()
+			return nil
+		}
+		c.mu.Unlock()
+	}
+
 	c.mu.Lock()
 	if err != nil {
 		c.lastErrs[blockID] = err.Error()
@@ -203,6 +261,11 @@ func (c *RexCoalescer) flushGen(blockID string, expectedGen uint64) (err error) 
 func (c *RexCoalescer) Close() error {
 	c.mu.Lock()
 	c.closed = true
+	for _, q := range c.queues {
+		if q.timer != nil {
+			q.timer.Stop()
+		}
+	}
 	c.mu.Unlock()
 	return c.FlushAll()
 }
@@ -222,7 +285,7 @@ func (c *RexCoalescer) FlushAll() error {
 	sort.Strings(ids)
 	var errs []error
 	for _, id := range ids {
-		if err := c.flushGen(id, 0); err != nil {
+		if err := c.flushGen(id, 0, false); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -381,7 +444,10 @@ func rexCheckBlockReady(blockID string) error {
 	anyReady := false
 	for i := range ps.Records {
 		rec := &ps.Records[i]
-		if rec.State == "working" || rec.State == "blocked" || rec.State == "error" {
+		if rec.State == "working" {
+			return fmt.Errorf("%w: target readiness unconfirmed (not idle): rex block %s state is %s", ErrRexBlockBusy, blockID, rec.State)
+		}
+		if rec.State == "blocked" || rec.State == "error" {
 			return fmt.Errorf("target readiness unconfirmed (not idle): rex block %s state is %s", blockID, rec.State)
 		}
 		if isRexReadyState(rec.State) {

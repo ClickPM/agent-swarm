@@ -2,6 +2,7 @@ package router
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -74,9 +75,10 @@ type Router struct {
 	T3PushEnabled bool
 	CoordThreadID string
 
-	coalescer *RexCoalescer
-	mu        sync.Mutex
-	wakeHook  func()
+	coalescer   *RexCoalescer
+	retryOnBusy bool
+	mu          sync.Mutex
+	wakeHook    func()
 }
 
 func New(runDir, runtime string, t3Push bool, coordThreadID string) *Router {
@@ -88,6 +90,17 @@ func New(runDir, runtime string, t3Push bool, coordThreadID string) *Router {
 		coalescer:     NewRexCoalescer(),
 	}
 	return r
+}
+
+// SetRetryOnBusy enables deferred re-queuing when a target Rex block is
+// transiently in OSC 7501 "working" state (used by long-lived board daemons).
+func (r *Router) SetRetryOnBusy(enabled bool) {
+	r.mu.Lock()
+	r.retryOnBusy = enabled
+	r.mu.Unlock()
+	if r.coalescer != nil {
+		r.coalescer.SetRetryOnBusy(enabled)
+	}
 }
 
 func (r *Router) SetWakeHook(fn func()) { r.wakeHook = fn }
@@ -156,8 +169,13 @@ func (r *Router) Deliver(ctx context.Context, post *store.Post) DeliveryResult {
 			}
 			seen[blockID] = true
 			if err := rexCheckBlockReady(blockID); err != nil {
-				errs = append(errs, err.Error())
-				return
+				r.mu.Lock()
+				retryBusy := r.retryOnBusy
+				r.mu.Unlock()
+				if !(retryBusy && errors.Is(err, ErrRexBlockBusy)) {
+					errs = append(errs, err.Error())
+					return
+				}
 			}
 			targetSet[blockID] = true
 			r.coalescer.EnqueuePost(blockID, runIDFromDir(r), post)

@@ -62,6 +62,7 @@ func New(runDir, runtime string, t3PushEnabled bool, coordThreadID string) (*Ser
 		stopCh:        make(chan struct{}),
 	}
 	s.router = router.New(runDir, runtime, t3PushEnabled, coordThreadID)
+	s.router.SetRetryOnBusy(true)
 	s.router.SetWakeHook(s.wake)
 	return s, nil
 }
