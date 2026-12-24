@@ -135,7 +135,7 @@ func (c *RexCoalescer) enqueueNotice(blockID string, item queuedNotice) {
 		q.timer.Stop()
 	}
 	gen := q.gen
-	q.timer = time.AfterFunc(c.window, func() { _ = c.flushGen(blockID, gen, true) })
+	q.timer = time.AfterFunc(c.window, func() { _ = c.flushGen(blockID, gen) })
 	c.mu.Unlock()
 }
 
@@ -171,7 +171,11 @@ func formatCoalescedNotice(items []queuedNotice) string {
 	return WakeLineRange(runID, minSeq, maxSeq, last.from, last.to)
 }
 
-func (c *RexCoalescer) flushGen(blockID string, expectedGen uint64, allowRetry bool) (err error) {
+func (c *RexCoalescer) flushGen(blockID string, expectedGen uint64) error {
+	return c.flushGenWithRetry(blockID, expectedGen, true)
+}
+
+func (c *RexCoalescer) flushGenWithRetry(blockID string, expectedGen uint64, allowRetry bool) (err error) {
 	c.mu.Lock()
 	q, ok := c.queues[blockID]
 	if !ok || (expectedGen != 0 && q.gen != expectedGen) {
@@ -236,7 +240,7 @@ func (c *RexCoalescer) flushGen(blockID string, expectedGen uint64, allowRetry b
 				nq.timer.Stop()
 			}
 			gen := nq.gen
-			nq.timer = time.AfterFunc(retryDelay, func() { _ = c.flushGen(blockID, gen, true) })
+			nq.timer = time.AfterFunc(retryDelay, func() { _ = c.flushGen(blockID, gen) })
 			c.lastErrs[blockID] = fmt.Sprintf("waiting for target to finish (retry %d/%d): %v", nq.retries, maxRetries, err)
 			c.mu.Unlock()
 			return nil
@@ -285,7 +289,7 @@ func (c *RexCoalescer) FlushAll() error {
 	sort.Strings(ids)
 	var errs []error
 	for _, id := range ids {
-		if err := c.flushGen(id, 0, false); err != nil {
+		if err := c.flushGenWithRetry(id, 0, false); err != nil {
 			errs = append(errs, err)
 		}
 	}
