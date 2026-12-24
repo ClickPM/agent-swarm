@@ -196,6 +196,7 @@ type model struct {
 	pane           int // 0 = roster, 1 = posts
 	cursor         int
 	postIdx        int
+	graphScroll    int
 	expanded       map[int64]bool
 	follow         bool
 	filter         string // member filter
@@ -263,6 +264,126 @@ func (m model) visiblePosts() []store.Post {
 	return out
 }
 
+func (m *model) clampPostIdx() {
+	n := len(m.visiblePosts())
+	if n <= 0 {
+		m.postIdx = 0
+		return
+	}
+	if m.postIdx < 0 {
+		m.postIdx = 0
+	}
+	if m.postIdx >= n {
+		m.postIdx = n - 1
+	}
+}
+
+func (m *model) scrollPosts(delta int) {
+	m.follow = false
+	m.postIdx += delta
+	m.clampPostIdx()
+}
+
+func (m *model) scrollRoster(delta int) {
+	members := m.rosterMembers()
+	m.cursor += delta
+	m.clampCursor(len(members))
+}
+
+func (m model) bodyHeight() int {
+	h := m.height - 6
+	if h < 3 {
+		return 3
+	}
+	return h
+}
+
+func (m model) headerRows() int {
+	rows := 1
+	if m.latestBroadcast() != nil {
+		rows++
+	}
+	return rows
+}
+
+func (m model) stackedRosterHeight(bodyH int) int {
+	members := orderedMembers(m.roster)
+	capH := bodyH / 3
+	if capH < 3 {
+		capH = 3
+	}
+	rosterH := len(members) + 1
+	if rosterH > capH {
+		rosterH = capH
+	}
+	if rosterH < 1 {
+		rosterH = 1
+	}
+	return rosterH
+}
+
+func (m model) paneAt(x, y int) int {
+	if !m.isStacked() {
+		if x < 31 {
+			return 0
+		}
+		return 1
+	}
+	rosterBottom := m.headerRows() + m.stackedRosterHeight(m.bodyHeight())
+	if y < rosterBottom {
+		return 0
+	}
+	return 1
+}
+
+func (m model) postLineCount(p store.Post, width int) int {
+	if !m.expanded[p.Seq] {
+		return 2
+	}
+	body := indentWrap(store.SanitizeTerminal(p.Body), width-4)
+	return 1 + strings.Count(body, "\n") + 1
+}
+
+func (m model) postIndexAtRow(y int) int {
+	posts := m.visiblePosts()
+	if len(posts) == 0 {
+		return -1
+	}
+	var postsTop, postsW int
+	if !m.isStacked() {
+		postsTop = m.headerRows() + 1 // +1 for "POSTS" header line
+		postsW = m.width - 34
+	} else {
+		bodyH := m.bodyHeight()
+		// header + roster + divider + "POSTS" header
+		postsTop = m.headerRows() + m.stackedRosterHeight(bodyH) + 2
+		postsW = m.width
+	}
+	if y < postsTop {
+		return -1
+	}
+	startIdx := m.postIdx
+	if m.follow {
+		startIdx = 0
+	}
+	if startIdx < 0 {
+		startIdx = 0
+	}
+	if startIdx >= len(posts) {
+		startIdx = len(posts) - 1
+	}
+	curY := postsTop
+	for i := startIdx; i < len(posts); i++ {
+		p := posts[len(posts)-1-i]
+		nl := m.postLineCount(p, postsW)
+		if y >= curY && y < curY+nl {
+			return i
+		}
+		curY += nl
+	}
+	return -1
+}
+
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case deliveryDoneMsg:
@@ -307,7 +428,68 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case tickMsg:
 		m.reload()
+		m.clampPostIdx()
 		return m, tea.Tick(400*time.Millisecond, func(t time.Time) tea.Msg { return tickMsg(t) })
+	case tea.MouseMsg:
+		if m.modal != "" {
+			return m, nil
+		}
+		switch msg.Button {
+		case tea.MouseButtonWheelUp:
+			if m.graphView {
+				if m.graphScroll > 0 {
+					m.graphScroll--
+				}
+				return m, nil
+			}
+			target := m.paneAt(msg.X, msg.Y)
+			m.pane = target
+			if target == 0 {
+				m.scrollRoster(-1)
+			} else {
+				m.scrollPosts(-1)
+			}
+			return m, nil
+		case tea.MouseButtonWheelDown:
+			if m.graphView {
+				m.graphScroll++
+				return m, nil
+			}
+			target := m.paneAt(msg.X, msg.Y)
+			m.pane = target
+			if target == 0 {
+				m.scrollRoster(1)
+			} else {
+				m.scrollPosts(1)
+			}
+			return m, nil
+		case tea.MouseButtonLeft:
+			if msg.Action != tea.MouseActionPress || m.graphView {
+				return m, nil
+			}
+			target := m.paneAt(msg.X, msg.Y)
+			m.pane = target
+			if target == 1 {
+				if hit := m.postIndexAtRow(msg.Y); hit >= 0 {
+					posts := m.visiblePosts()
+					if hit < len(posts) {
+						wasSelected := !m.follow && m.postIdx == hit
+						m.follow = false
+						m.postIdx = hit
+						if wasSelected {
+							seq := posts[len(posts)-1-hit].Seq
+							if m.expanded[seq] {
+								delete(m.expanded, seq)
+							} else {
+								m.expanded[seq] = true
+							}
+						}
+					}
+				}
+			}
+			return m, nil
+		}
+		return m, nil
 	case tea.KeyMsg:
 		if m.modal != "" {
 			return m.updateModal(msg)
@@ -319,22 +501,63 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "tab":
 			m.pane = (m.pane + 1) % 2
 		case "j", "down":
-			members := m.rosterMembers()
-			m.clampCursor(len(members))
-			if m.pane == 0 && m.cursor < len(members)-1 {
-				m.cursor++
-			} else if m.pane == 1 {
-				m.follow = false
-				m.postIdx++
+			if m.graphView {
+				m.graphScroll++
+			} else if m.pane == 0 {
+				m.scrollRoster(1)
+			} else {
+				m.scrollPosts(1)
 			}
 		case "k", "up":
-			members := m.rosterMembers()
-			m.clampCursor(len(members))
-			if m.pane == 0 && m.cursor > 0 {
-				m.cursor--
-			} else if m.pane == 1 && m.postIdx > 0 {
+			if m.graphView {
+				if m.graphScroll > 0 {
+					m.graphScroll--
+				}
+			} else if m.pane == 0 {
+				m.scrollRoster(-1)
+			} else {
+				m.scrollPosts(-1)
+			}
+		case "pgdown", "ctrl+d":
+			if m.graphView {
+				m.graphScroll += 5
+			} else if m.pane == 0 {
+				m.scrollRoster(5)
+			} else {
+				m.scrollPosts(5)
+			}
+		case "pgup", "ctrl+u":
+			if m.graphView {
+				m.graphScroll -= 5
+				if m.graphScroll < 0 {
+					m.graphScroll = 0
+				}
+			} else if m.pane == 0 {
+				m.scrollRoster(-5)
+			} else {
+				m.scrollPosts(-5)
+			}
+		case "home":
+			if m.graphView {
+				m.graphScroll = 0
+			} else if m.pane == 0 {
+				m.cursor = 0
+			} else {
 				m.follow = false
-				m.postIdx--
+				m.postIdx = 0
+			}
+		case "end":
+			if m.pane == 0 {
+				members := m.rosterMembers()
+				if len(members) > 0 {
+					m.cursor = len(members) - 1
+				}
+			} else if !m.graphView {
+				m.follow = false
+				posts := m.visiblePosts()
+				if len(posts) > 0 {
+					m.postIdx = len(posts) - 1
+				}
 			}
 		case "enter", " ":
 			if m.pane == 0 {
@@ -365,6 +588,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		case "g":
 			m.graphView = !m.graphView
+			m.graphScroll = 0
 		case "L":
 			wasInit := m.width > 0
 			selectedID := ""
@@ -397,6 +621,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "esc":
 			m.filter = ""
 			m.graphView = false
+			m.graphScroll = 0
 		case "b":
 			m.modal = "broadcast"
 			m.modalText = ""
@@ -569,10 +794,7 @@ func (m model) View() string {
 		b.WriteString(banner + "\n")
 	}
 
-	bodyH := m.height - 6
-	if bodyH < 3 {
-		bodyH = 3
-	}
+	bodyH := m.bodyHeight()
 
 	if m.graphView {
 		b.WriteString(m.graphPane(bodyH))
@@ -581,18 +803,7 @@ func (m model) View() string {
 		right := m.postsPane(m.width-34, bodyH)
 		b.WriteString(lipgloss.JoinHorizontal(lipgloss.Top, left, "  ", right))
 	} else {
-		members := orderedMembers(m.roster)
-		capH := bodyH / 3
-		if capH < 3 {
-			capH = 3
-		}
-		rosterH := len(members) + 1
-		if rosterH > capH {
-			rosterH = capH
-		}
-		if rosterH < 1 {
-			rosterH = 1
-		}
+		rosterH := m.stackedRosterHeight(bodyH)
 		postsH := bodyH - rosterH
 		if postsH < 2 {
 			postsH = 2
@@ -983,23 +1194,44 @@ func (m model) graphPane(height int) string {
 		return b.String()
 	}
 	g := store.BuildGraph(m.roster, m.posts)
+	lines := []string{}
 	for _, n := range g.Nodes {
 		dot, color := statusDot(n.Status)
 		line := fmt.Sprintf("  %s @%s (%s)", dot, store.SanitizeTerminalInline(n.ID), store.SanitizeTerminalInline(n.RoleGroup))
 		if n.Broadcasts > 0 {
 			line += fmt.Sprintf("  bcast:%d", n.Broadcasts)
 		}
-		b.WriteString(lipgloss.NewStyle().Foreground(color).Render(line) + "\n")
+		lines = append(lines, lipgloss.NewStyle().Foreground(color).Render(line))
 	}
 	if len(g.Edges) > 0 {
-		b.WriteString(lipgloss.NewStyle().Foreground(cFg3).Render("  edges:") + "\n")
+		lines = append(lines, lipgloss.NewStyle().Foreground(cFg3).Render("  edges:"))
 		for _, e := range g.Edges {
 			mark := ""
 			if e.Broadcast {
 				mark = " ⚡"
 			}
-			b.WriteString(fmt.Sprintf("    @%s → @%s ×%d%s\n", store.SanitizeTerminalInline(e.From), store.SanitizeTerminalInline(e.To), e.Count, mark))
+			lines = append(lines, fmt.Sprintf("    @%s → @%s ×%d%s", store.SanitizeTerminalInline(e.From), store.SanitizeTerminalInline(e.To), e.Count, mark))
 		}
+	}
+	avail := height - 1
+	if avail < 1 {
+		return b.String()
+	}
+	start := m.graphScroll
+	if maxStart := len(lines) - avail; maxStart < 0 {
+		start = 0
+	} else if start > maxStart {
+		start = maxStart
+	}
+	if start < 0 {
+		start = 0
+	}
+	end := start + avail
+	if end > len(lines) {
+		end = len(lines)
+	}
+	for _, line := range lines[start:end] {
+		b.WriteString(line + "\n")
 	}
 	return b.String()
 }
@@ -1031,7 +1263,7 @@ func (m model) footer() string {
 func Run(runDir string) error {
 	m := initialModel(runDir)
 	m.reload()
-	p := tea.NewProgram(m, tea.WithAltScreen())
+	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion())
 	_, err := p.Run()
 	return err
 }

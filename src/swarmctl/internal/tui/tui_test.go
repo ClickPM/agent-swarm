@@ -151,3 +151,67 @@ func TestTUIKeyNavigationFiltersGraphAndModals(t *testing.T) {
 		t.Fatal("Esc did not close direct-message modal")
 	}
 }
+
+func TestTUIMouseWheelAndClickNavigation(t *testing.T) {
+	// Wide split layout: x < 31 is ROSTER, x >= 31 is POSTS.
+	m := updateModel(t, populatedTUIModel(t), tea.WindowSizeMsg{Width: 140, Height: 40})
+	if m.isStacked() {
+		t.Fatal("expected wide split layout at 140x40")
+	}
+
+	// Wheel down over POSTS pane switches focus to posts, disables follow, and scrolls down.
+	m = updateModel(t, m, tea.MouseMsg{X: 60, Y: 6, Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
+	if m.pane != 1 || m.follow || m.postIdx != 1 {
+		t.Fatalf("wheel down over posts: pane=%d follow=%v postIdx=%d, want 1/false/1", m.pane, m.follow, m.postIdx)
+	}
+
+	// Excess wheel downs clamp at the last post instead of overflowing.
+	for i := 0; i < 10; i++ {
+		m = updateModel(t, m, tea.MouseMsg{X: 60, Y: 6, Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
+	}
+	wantMax := len(m.visiblePosts()) - 1
+	if m.postIdx != wantMax {
+		t.Fatalf("clamped postIdx = %d, want %d", m.postIdx, wantMax)
+	}
+
+	// Single wheel up immediately moves back up by 1 (no stuck debt).
+	m = updateModel(t, m, tea.MouseMsg{X: 60, Y: 6, Button: tea.MouseButtonWheelUp, Action: tea.MouseActionPress})
+	if m.postIdx != wantMax-1 {
+		t.Fatalf("wheel up after clamp: postIdx = %d, want %d", m.postIdx, wantMax-1)
+	}
+
+	// Wheel down over ROSTER pane switches focus to roster and moves cursor.
+	m = updateModel(t, m, tea.MouseMsg{X: 10, Y: 6, Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
+	if m.pane != 0 || m.cursor != 1 {
+		t.Fatalf("wheel down over roster: pane=%d cursor=%d, want 0/1", m.pane, m.cursor)
+	}
+
+	// Left click on a post row selects it, clicking again expands it.
+	m.postIdx = 0
+	// header (1) + sticky broadcast (1) + "POSTS" (1) = row 3 is first post, row 5 is second post.
+	m = updateModel(t, m, tea.MouseMsg{X: 50, Y: 5, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	if m.pane != 1 || m.postIdx != 1 {
+		t.Fatalf("click second post: pane=%d postIdx=%d, want 1/1", m.pane, m.postIdx)
+	}
+	// Clicking the now-selected top post (row 3) toggles expand on it.
+	m = updateModel(t, m, tea.MouseMsg{X: 50, Y: 3, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	posts := m.visiblePosts()
+	seq := posts[len(posts)-1-m.postIdx].Seq
+	if !m.expanded[seq] {
+		t.Fatalf("expected second click to expand post #%d", seq)
+	}
+
+	// Narrow stacked layout routes upper clicks/wheels to ROSTER and lower to POSTS.
+	narrow := updateModel(t, populatedTUIModel(t), tea.WindowSizeMsg{Width: 72, Height: 30})
+	if !narrow.isStacked() {
+		t.Fatal("expected stacked layout at 72x30")
+	}
+	narrow = updateModel(t, narrow, tea.MouseMsg{X: 20, Y: 20, Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
+	if narrow.pane != 1 || narrow.postIdx != 1 {
+		t.Fatalf("stacked wheel down over posts: pane=%d postIdx=%d, want 1/1", narrow.pane, narrow.postIdx)
+	}
+	narrow = updateModel(t, narrow, tea.MouseMsg{X: 20, Y: 3, Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
+	if narrow.pane != 0 || narrow.cursor != 1 {
+		t.Fatalf("stacked wheel down over roster: pane=%d cursor=%d, want 0/1", narrow.pane, narrow.cursor)
+	}
+}
