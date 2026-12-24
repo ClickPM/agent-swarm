@@ -318,6 +318,10 @@ func processRunning(pid int, name string) bool { return pid > 0 }
 
 // rexCheckBlockReady verifies that the target block exists, has not exited, and
 // is not sitting at a bare shell prompt where wake text would execute as input.
+func isRexReadyState(state string) bool {
+	return state == "idle" || state == "done"
+}
+
 func rexCheckBlockReady(blockID string) error {
 	if err := validateRexID(blockID); err != nil {
 		return err
@@ -374,26 +378,26 @@ func rexCheckBlockReady(blockID string) error {
 		return fmt.Errorf("target readiness unconfirmed (not idle): rex block %s has no program_status records", blockID)
 	}
 	var root *rexProgramStatusRecord
-	anyIdle := false
+	anyReady := false
 	for i := range ps.Records {
 		rec := &ps.Records[i]
 		if rec.State == "working" || rec.State == "blocked" || rec.State == "error" {
 			return fmt.Errorf("target readiness unconfirmed (not idle): rex block %s state is %s", blockID, rec.State)
 		}
-		if rec.State == "idle" {
-			anyIdle = true
+		if isRexReadyState(rec.State) {
+			anyReady = true
 		}
 		if rec.ID == "" {
 			root = rec
 		}
 	}
 	if root != nil {
-		if root.State != "idle" {
+		if !isRexReadyState(root.State) {
 			return fmt.Errorf("target readiness unconfirmed (not idle): rex block %s not idle", blockID)
 		}
 		return nil
 	}
-	if !anyIdle {
+	if !anyReady {
 		return fmt.Errorf("target readiness unconfirmed (not idle): rex block %s not idle", blockID)
 	}
 	return nil

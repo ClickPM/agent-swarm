@@ -84,6 +84,16 @@ func TestRound2RexProgramStatusReadinessMatrix(t *testing.T) {
 	if err := rexCheckBlockReady("block-1"); err != nil {
 		t.Fatalf("idle non-root record rejected: %v", err)
 	}
+	// Interactive CLIs like pi and antigravity report OSC 7501 state "done"
+	// while waiting at their input prompt after finishing a turn.
+	writeRexStatusJSON(t, `{"records":[{"state":"done","app":"pi","effective_app":"pi"}]}`)
+	if err := rexCheckBlockReady("block-1"); err != nil {
+		t.Fatalf("done root record (pi) rejected: %v", err)
+	}
+	writeRexStatusJSON(t, `{"records":[{"id":"child","state":"done","app":"antigravity"}]}`)
+	if err := rexCheckBlockReady("block-1"); err != nil {
+		t.Fatalf("done non-root record (antigravity) rejected: %v", err)
+	}
 }
 
 func installMockTmux(t *testing.T) string {
