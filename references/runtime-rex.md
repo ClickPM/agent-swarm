@@ -124,14 +124,18 @@ swarmctl rex-spawn --run "<RUN_ID>" \
 
 - **原生 Tab 状态指示（OSC 7501）**：
   `swarmctl worker-wrap` 在 Worker 启动、执行、正常完成与异常退出时自动向终端输出 **OSC 7501** 转义序列（`working` / `done` / `error`），并在进程退出时回写 `roster.json`（`blocked` 状态由 Worker 自身在遇阻时通过 OSC 7501 或 `swarmctl post --tag blocker` 主动上报）。Rex 会在未聚焦的 `role:*` Tab 标题栏直接展示运行状态图标，无需切 Tab 轮询。
-- **可选 0-Token 看门狗（Lua）**：
-  对于长时间运行的蜂群，可在独立后台窗格运行自带的 Rex Lua 脚本（显式绑定本次 `run_id`，全程消耗 **0 LLM Token**）监听 `child_exited` 与 OSC 7501 状态跃迁：
+- **一键安装内置 Rex 插件（推荐）**：
+  直接执行 `swarmctl rex install` 即可把内置插件安装到 Rex 配置目录（macOS/Linux：`~/.config/rex/plugins/agent-swarm/init.lua`；Windows：`%AppData%\rex\plugins\agent-swarm\init.lua`），自动校验语法并热重载 Rex。安装后在 Rex 命令面板（`Cmd/Ctrl+Shift+P`）输入 `Swarm` 即可使用：
+  - `Swarm: Start New Run…` / `Swarm: Open / Focus Board` / `Swarm: Board Popover`
+  - `Swarm: Jump to Member…` / `Swarm: Broadcast…` / `Swarm: Spawn Worker…`
+  - `Swarm: Landing Check` / `Swarm: Stop Run…`
+  - 随时可用 `swarmctl rex status` 检查状态或 `swarmctl rex uninstall` 卸载（待后续版本 Rex 支持在 `init.lua` 中运行 `rex.on` 后，传入 `watch = true` 即可启用内置全局看门狗）。
+- **可选独立 0-Token 看门狗（Lua）**：
+  当前 Rex 1.0.x 的 `rex.on` 事件钩子通过 `rex do` 脚本运行，长时间蜂群可在独立后台窗格运行自带的 0-Token 看门狗监听 `child_exited` 与 OSC 7501 状态跃迁：
   ```bash
   rex split -b "$REX_BLOCK" --split=below --ratio 15 --focus=false --label "Swarm Watch" \
     -- rex do ~/.agents/skills/agent-swarm/rex/swarm-watch.lua run_id="<RUN_ID>"
   ```
-- **可选 Rex 快捷键集成**：
-  用户若希望在 Rex 全局绑定快捷操作（如一键聚焦看板、通过 `rex.ui.input` 发起广播），需在 `~/.config/rex/init.lua` 中加载 `~/.agents/skills/agent-swarm/rex/init-snippet.lua`（例如 `dofile(...)`），**不要**用 `rex do` 一次性执行该配置片段。
 
 ---
 

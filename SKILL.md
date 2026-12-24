@@ -116,12 +116,14 @@ swarmctl roster add --run "<RUN_ID>" ... --json
 |---|---|
 | `swarmctl env [--json]` | 探测运行时与本机 CLI；JSON 含 `swarmctl_path`、`.t3.push_channel` / `.t3.t3_cli` / `.t3.can_push`（支持 `--runtime` 覆写） |
 | `swarmctl init --project DIR --title TITLE [...] [--json]` | 初始化 Run 目录、`plan.json`、`roster.json` 与 `#1 [plan]` |
+| `swarmctl runs [--status active\|completed\|all] [--limit N] [--json]` | 列出活跃或历史 Run 概览及成员状态计数 |
 | `swarmctl plan get\|set --run ID [...] [--json]` | 读取或更新 `plan.json` |
 | `swarmctl roster add\|update\|list --run ID [...] [--json]` | 增改查 `roster.json` 成员与状态 |
 | `swarmctl post --run ID --from M [--to A,B] [--tag T] [--channel C] [--body-file F] [--no-deliver] [--json] [MSG]` | 追加 `#seq` 到 `board.jsonl` 并触发唤醒路由 |
 | `swarmctl broadcast --run ID --from M [--to all\|coordinator\|@role] [--body-file F] [--json] [MSG]` | 广播置顶指令并推送至主会话 / Workers |
 | `swarmctl read --run ID [--since N] [--to M] [--from M] [--tag T] [--tail N] [--json]` | 查询看板消息；`--since N` 返回 `seq > N`（不含 `#N`） |
 | `swarmctl digest --run ID --for M [--since N] [--max-chars 6000] [--json]` | 生成省 Token 增量摘要（未读广播置顶）；`--since N` 包含 `seq > N`（不含 `#N`） |
+| `swarmctl rex install\|uninstall\|status [--json]` | 一键安装/卸载/查看内置 Rex 插件（命令面板 Actions + 浮层看板 + 远端 Host 支持 + 自动校验重载） |
 | `swarmctl rex-layout --run ID [--coord-block B] [--ratio 45] [--json]` | Rex Tab 1 右侧分屏运行 TUI 看板（`--focus=false`） |
 | `swarmctl rex-spawn --run ID --id M --role-group G --agent CLI [--model M] [--cwd DIR] [--brief-file F] [--scrub-env] [--keep-env A,B] [--json]` | Rex 角色分组 Tab 派生 Worker（首实例建 Tab，2+ 同 Tab 分屏；自动注入 `SWARMCTL`+`PATH`） |
 | `swarmctl worker-wrap --run ID --id M --agent CLI [--model M] [--brief-file F] [--scrub-env] [--keep-env A,B]` | 输出 OSC 7501 状态灯、运行交互 CLI、注入 `SWARMCTL`+`PATH` 并在退出时更新花名册 |

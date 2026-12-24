@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"agent-swarm/swarmctl/internal/envdetect"
+	"agent-swarm/swarmctl/internal/rexplugin"
 	"agent-swarm/swarmctl/internal/router"
 	"agent-swarm/swarmctl/internal/server"
 	"agent-swarm/swarmctl/internal/store"
@@ -19,7 +20,7 @@ import (
 	"agent-swarm/swarmctl/internal/worktree"
 )
 
-const version = "0.2.0"
+const version = "0.3.0"
 
 func fatalf(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, "swarmctl: "+format+"\n", args...)
@@ -141,12 +142,14 @@ Usage: swarmctl <command> [flags] [args]
 Commands:
   env            Detect runtime & local agent CLIs
   init           Create a new swarm run
+  runs           List active or historical swarm runs
   plan           plan get|set — read or update plan.json
   roster         roster add|update|list — manage members
   post           Append a post to the board and trigger wake router
   broadcast      Broadcast sticky directive to workers / coordinator
   read           Read board posts
   digest         Token-efficient incremental brief digest
+  rex            rex install|uninstall|status — manage Rex terminal plugin
   rex-layout     Create Rex Tab-1 right split with swarmctl tui
   rex-spawn      Spawn a worker in a role-grouped Rex tab
   worker-wrap    Internal: wrap worker CLI with OSC 7501 status
@@ -162,6 +165,7 @@ Use "swarmctl <command> --help" for command-specific flags.
 var cmdHelps = map[string]string{
 	"env":                    "swarmctl env [--runtime t3|rex|tmux|standalone] [--json]",
 	"init":                   "swarmctl init --project DIR --title TITLE [--line L] [--runtime R] [--t3-mode wave|persistent] [--coord-thread-id ID] [--coord-block|--coord-block-id B] [--coord-agent A] [--coord-provider P] [--coord-model M] [--plan-body TEXT] [--json]",
+	"runs":                   "swarmctl runs [--status active|completed|all] [--limit N] [--json]",
 	"plan":                   "swarmctl plan get --run ID [--json]\nswarmctl plan set --run ID [--status S] [--runtime R] [--t3-mode M] [--coord-block-id|--coord-block B] [--board-block-id|--board-block B] [--coord-thread-id ID] [--title T] [--line L] [--threads-json JSON] [--ownership-json JSON] [--json]",
 	"plan get":               "swarmctl plan get --run ID [--json]",
 	"plan set":               "swarmctl plan set --run ID [--status S] [--runtime R] [--t3-mode M] [--coord-block-id|--coord-block B] [--board-block-id|--board-block B] [--coord-thread-id ID] [--title T] [--line L] [--threads-json JSON] [--ownership-json JSON] [--json]",
@@ -173,6 +177,10 @@ var cmdHelps = map[string]string{
 	"broadcast":              "swarmctl broadcast --run ID --from M [--to all|coordinator|@role] [--body-file F] [--no-deliver] [--json] [MSG]",
 	"read":                   "swarmctl read --run ID [--since N] [--to M] [--from M] [--tag T] [--channel C] [--tail N] [--json]\n  --since N returns posts with seq > N (exclusive of N)",
 	"digest":                 "swarmctl digest --run ID --for M [--since N] [--max-chars 6000] [--json]\n  --since N includes posts with seq > N (exclusive of N)",
+	"rex":                    "swarmctl rex install|uninstall|status — manage Rex terminal plugin\n  install:   swarmctl rex install [--bin PATH] [--config PATH] [--no-reload] [--skip-check] [--json]\n  uninstall: swarmctl rex uninstall [--config PATH] [--no-reload] [--json]\n  status:    swarmctl rex status [--config PATH] [--json]",
+	"rex install":            "swarmctl rex install [--bin PATH] [--config PATH] [--no-reload] [--skip-check] [--json]",
+	"rex uninstall":          "swarmctl rex uninstall [--config PATH] [--no-reload] [--json]",
+	"rex status":             "swarmctl rex status [--config PATH] [--json]",
 	"rex-layout":             "swarmctl rex-layout --run ID [--coord-block B] [--ratio 45] [--json]",
 	"rex-spawn":              "swarmctl rex-spawn --run ID --id M --role-group G --agent CLI [--model M] [--cwd DIR] [--brief-file F] [--dsh-profile P] [--scrub-env] [--keep-env A,B] [--json]",
 	"worker-wrap":            "swarmctl worker-wrap --run ID --id M --agent CLI [--model M] [--brief-file F] [--dsh-profile P] [--scrub-env] [--keep-env A,B] [-- ...]",
@@ -244,6 +252,8 @@ func main() {
 		cmdEnv(rest)
 	case "init":
 		cmdInit(rest)
+	case "runs":
+		cmdRuns(rest)
 	case "plan":
 		cmdPlan(rest)
 	case "roster":
@@ -256,6 +266,8 @@ func main() {
 		cmdRead(rest)
 	case "digest":
 		cmdDigest(rest)
+	case "rex":
+		cmdRex(rest)
 	case "rex-layout":
 		cmdRexLayout(rest)
 	case "rex-spawn":
@@ -1153,4 +1165,126 @@ func stopDaemon(si *store.ServerInfo) bool {
 	}
 	defer resp.Body.Close()
 	return resp.StatusCode == 200
+}
+
+func cmdRuns(args []string) {
+	_, flags, err := parseFlagsInterspersed(args, map[string]bool{
+		"status": true, "limit": true,
+	})
+	if err != nil {
+		fatalf("%v", err)
+	}
+	limit := 0
+	if v := flags["limit"]; v != "" {
+		limit, _ = strconv.Atoi(v)
+	}
+	runs, err := store.ListRuns(flags["status"], limit)
+	if err != nil {
+		fatalf("runs: %v", err)
+	}
+	out(boolFlag(flags, "json"), runs, func() {
+		if len(runs) == 0 {
+			fmt.Println("no swarm runs found")
+			return
+		}
+		for _, r := range runs {
+			star := " "
+			if r.Latest {
+				star = "*"
+			}
+			fmt.Printf("%s %-20s %-10s %-16s members=%d(w:%d/d:%d/e:%d)  %s\n",
+				star, r.RunID, r.Status, r.ProjectSlug,
+				r.MemberCount, r.WorkingCount, r.DoneCount, r.ErrorCount,
+				store.SanitizeTerminalInline(r.Title))
+		}
+	})
+}
+
+func cmdRex(args []string) {
+	if len(args) == 0 {
+		fatalf("usage: swarmctl rex install|uninstall|status ...")
+	}
+	sub := args[0]
+	_, flags, err := parseFlagsInterspersed(args[1:], map[string]bool{
+		"config": true, "bin": true,
+	})
+	if err != nil {
+		fatalf("%v", err)
+	}
+	jsonMode := boolFlag(flags, "json")
+
+	switch sub {
+	case "install":
+		res, err := rexplugin.Install(rexplugin.InstallOpts{
+			ConfigPath: flags["config"],
+			BinPath:    flags["bin"],
+			NoReload:   boolFlag(flags, "no-reload"),
+			SkipCheck:  boolFlag(flags, "skip-check"),
+		})
+		if err != nil {
+			fatalf("rex install: %v", err)
+		}
+		out(jsonMode, res, func() {
+			fmt.Printf("✓ Installed Agent Swarm Rex plugin (%s)\n", res.PluginHash)
+			fmt.Printf("  plugin: %s\n", res.PluginPath)
+			fmt.Printf("  config: %s\n", res.ConfigPath)
+			if res.Checked {
+				fmt.Println("✓ Checked Rex config")
+			}
+			if res.Reloaded {
+				fmt.Println("✓ Reloaded Rex")
+			}
+			for _, w := range res.Warnings {
+				fmt.Fprintf(os.Stderr, "warning: %s\n", w)
+			}
+			fmt.Println("Agent Swarm is in Rex's command palette. Press Ctrl+Shift+P (or Cmd+Shift+P on macOS) and type Swarm.")
+		})
+	case "uninstall":
+		res, err := rexplugin.Uninstall(rexplugin.UninstallOpts{
+			ConfigPath: flags["config"],
+			NoReload:   boolFlag(flags, "no-reload"),
+		})
+		if err != nil {
+			fatalf("rex uninstall: %v", err)
+		}
+		out(jsonMode, res, func() {
+			if res.RemovedBlock || res.RemovedPlugin {
+				fmt.Printf("✓ Removed Agent Swarm Rex plugin from %s\n", res.ConfigPath)
+			} else {
+				fmt.Println("Agent Swarm Rex plugin was not installed.")
+			}
+			if res.Reloaded {
+				fmt.Println("✓ Reloaded Rex")
+			}
+			for _, w := range res.Warnings {
+				fmt.Fprintf(os.Stderr, "warning: %s\n", w)
+			}
+		})
+	case "status":
+		res, err := rexplugin.Status(rexplugin.StatusOpts{
+			ConfigPath: flags["config"],
+		})
+		if err != nil {
+			fatalf("rex status: %v", err)
+		}
+		out(jsonMode, res, func() {
+			state := "not installed"
+			if res.Installed {
+				if res.UpToDate {
+					state = "installed (up to date)"
+				} else {
+					state = "installed (update available — run `swarmctl rex install`)"
+				}
+			}
+			fmt.Printf("status: %s\n", state)
+			fmt.Printf("config: %s\n", res.ConfigPath)
+			fmt.Printf("plugin: %s\n", res.PluginPath)
+			fmt.Printf("hash:   installed=%s embedded=%s\n", res.InstalledHash, res.EmbeddedHash)
+			if res.RexBinary != "" {
+				fmt.Printf("rex:    %s\n", res.RexBinary)
+			}
+		})
+	default:
+		fatalf("unknown rex subcommand %q (expected install, uninstall, or status)", sub)
+	}
 }

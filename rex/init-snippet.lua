@@ -1,7 +1,11 @@
--- init-snippet.lua — optional Rex init.lua keybindings for agent-swarm.
--- Load it from ~/.config/rex/init.lua with:
+-- init-snippet.lua — legacy minimal Rex init.lua snippet for agent-swarm.
+-- RECOMMENDED: use the built-in full Rex plugin instead:
+--   swarmctl rex install
+-- (includes command palette actions, popovers, remote host support, and
+-- built-in 0-token watchdog; managed cleanly via `swarmctl rex uninstall`.)
+--
+-- Manual fallback (load from ~/.config/rex/init.lua, NOT via `rex do`):
 --   dofile("/path/to/agent-swarm/rex/init-snippet.lua")
--- Do NOT load this snippet with `rex do`; it registers persistent actions.
 --
 -- NOTE on naming: Rex custom action names FORBID dots — `swarm.focus_board`
 -- would be rejected. Use underscores: `swarm_focus_board`, `swarm_broadcast`.
